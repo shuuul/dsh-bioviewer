@@ -447,8 +447,8 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     expect(rec.injectCalls).toEqual([["betterSidebar"]]);
   });
 
-  test("apply(ctx) registers exactly the three expected tab types, with their shapes", () => {
-    // The surface grew in the agent-open delta (`browser` + `structure`) and
+  test("apply(ctx) registers exactly the two expected tab types, with their shapes", () => {
+    // The surface grew in the agent-open delta (`structure`) and
     // again in spec 012 (`workspace`). This asserts the SHAPE, not just the
     // count — the tabs are deliberately different, and getting any wrong is a
     // silent behavioural bug:
@@ -463,14 +463,9 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     console.log(`[C4] tabs: ${rec.tabs.map((t) => t.id).join(", ")}`);
 
     expect(rec.tabs.map((tab) => tab.id).sort()).toEqual(
-      [`${pkg.name}:browser`, `${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
+      [`${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
     );
 
-    const browser = rec.tabs.find((tab) => tab.id === `${pkg.name}:browser`)!;
-    expect(browser.hidden).toBeUndefined();
-    expect(browser.single).toBe(true);
-    expect(browser.order).toBe(45);
-    expect(typeof browser.component).toBe("function");
 
     const workspace = rec.tabs.find((tab) => tab.id === `${pkg.name}:workspace`)!;
     expect(workspace.hidden).toBeUndefined();
@@ -624,7 +619,7 @@ describe("C5 graceful degradation without betterSidebar", () => {
     rec.provideService();
     console.log(`[C5] after late service: ${rec.viewers.length} viewers, ${rec.tabs.length} tabs`);
     expect(rec.tabs.map((tab) => tab.id).sort()).toEqual(
-      [`${pkg.name}:browser`, `${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
+      [`${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
     );
     expect(rec.viewers).toHaveLength(11);
     expect(rec.registrationsOutsideEffect).toEqual([]);
@@ -664,7 +659,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     console.log(`[C4] no-snapshot host: ${rec.tabs.length} tabs, ${rec.viewers.length} viewers, effects=${JSON.stringify(rec.effectLabels)}`);
     // The whole point of the guard: registration must survive the missing capability.
     expect(rec.tabs.map((tab) => tab.id).sort()).toEqual(
-      [`${pkg.name}:browser`, `${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
+      [`${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
     );
     expect(rec.viewers).toHaveLength(11);
     expect(rec.fileActions).toHaveLength(1);
@@ -680,7 +675,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     console.log(`[C4] capable host effects: ${JSON.stringify(rec.effectLabels)}`);
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
     expect(rec.effectLabels).toContain(COMMAND_EFFECT);
-    expect(rec.tabs).toHaveLength(3);
+    expect(rec.tabs).toHaveLength(2);
     expect(rec.viewers).toHaveLength(11);
     // The poller effect must be disposable like every other effect.
     for (const dispose of rec.disposers) dispose();
@@ -691,7 +686,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     const rec = makeCtx({ withSidebar: true, agentOpens: "getSnapshot-throws" });
     const warnings = captureWarnings(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx));
     console.log(`[adv] getSnapshot-throws: effects=${JSON.stringify(rec.effectLabels)}, warnings=${warnings.length}`);
-    expect(rec.tabs).toHaveLength(3);
+    expect(rec.tabs).toHaveLength(2);
     expect(rec.viewers).toHaveLength(11);
     // The poller still starts (the capability exists); the throw is caught per call.
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
@@ -705,7 +700,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     const rec = makeCtx({ withSidebar: true, agentOpens: "subscribe-throws" });
     const warnings = captureWarnings(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx));
     console.log(`[adv] subscribe-throws: effects=${JSON.stringify(rec.effectLabels)}, warnings=${warnings.length}`);
-    expect(rec.tabs).toHaveLength(3);
+    expect(rec.tabs).toHaveLength(2);
     expect(rec.viewers).toHaveLength(11);
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
     // Whatever the loop did internally, `apply` returned a usable disposer set.
@@ -719,7 +714,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     const rec = makeCtx({ withSidebar: true, agentOpens: "subscribe-returns-nonfunction" });
     const warnings = captureWarnings(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx));
     console.log(`[adv] subscribe-nonfunction: effects=${JSON.stringify(rec.effectLabels)}, warnings=${warnings.length}`);
-    expect(rec.tabs).toHaveLength(3);
+    expect(rec.tabs).toHaveLength(2);
     expect(rec.viewers).toHaveLength(11);
 
     // Disposing is where a non-function return used to bite: the loop stored

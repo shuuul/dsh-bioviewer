@@ -309,10 +309,10 @@ describe("C2 client bundle registration handoff", () => {
     console.log(
       `[C2] built apply(): ${tabs.length} tabs, ${viewers.length} viewers, ${fileActions.length} file actions -> ${ids.join(", ")}`,
     );
-    // Three tab types: the browser, the hidden structure tab an agent-opened
+    // Two tab types: the hidden structure tab an agent-opened
     // database entry falls back to, and the one MolStudio workspace surface.
     expect(tabs.map((tab) => tab.id).sort()).toEqual(
-      [`${ourPkg.name}:browser`, `${ourPkg.name}:structure`, `${ourPkg.name}:workspace`].sort(),
+      [`${ourPkg.name}:structure`, `${ourPkg.name}:workspace`].sort(),
     );
     const structure = tabs.find((tab) => tab.id === `${ourPkg.name}:structure`)!;
     expect(structure.hidden).toBe(true);

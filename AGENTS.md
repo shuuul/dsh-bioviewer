@@ -112,7 +112,7 @@ mounted. Both end at `MolStudio`.
 | `src/host/registry.ts` | Per-session open queue + parked long-poll waiters (consume-once, bounded). |
 | `src/host/commands.ts` | Per-session analysis command queue + awaited results; mints ids, enforces the budget and the never-polled grace. |
 | `src/host/route.ts` | The fenced `GET /bioviewer/open`, `GET /bioviewer/command` polls and the `POST /bioviewer/result` answer. |
-| `src/client/index.tsx` | **Client half entry.** Registers the viewers, the compressed-file sniffer, the browser/structure/workspace tabs and the "open in workspace" file action. Owns stylesheet injection and the host-route resolver. |
+| `src/client/index.tsx` | **Client half entry.** Registers the viewers, the compressed-file sniffer, the structure/workspace tabs and the "open in workspace" file action. Owns stylesheet injection and the host-route resolver. |
 | `src/client/agent-opens.ts` | The poll loop that receives agent opens/adds and dispatches them: workspace tab for `open`, active workspace studio for `add`, per-file fallback. |
 | `src/client/agent-commands.ts` | The command poll loop: resolves labels against the live studio, calls MolStudio and posts the numbers back. |
 | `src/client/studios.ts` | Live per-file `MolStudio` registry so `bio_add` can stack into the current file tab. |
@@ -125,8 +125,6 @@ mounted. Both end at `MolStudio`.
 | `src/client/bytes.ts` | Fetches raw bytes from the host media route and gunzips them. |
 | `src/client/load.ts` | `loadIntoStudio`: routes a payload to `loadStructure`/`loadVolume`/`loadPdb`/…/`loadMarkers`, and replaces a same-label object instead of stacking a duplicate. |
 | `src/client/studio.tsx` | `BioViewer`: renderer of an already-fetched payload; registers its studio so `bio_add` can stack further objects. |
-| `src/client/browser.tsx` | The "BioViewer" browser tab page (workspace bio-file navigator). |
-| `src/client/browser-tree.ts` | Pure, DOM-free helpers for that browser: bio-file collection, the `fs.trees`/`session.cwd` envelopes, "go up". Renamed from `workspace.ts` when `workspace.tsx` took the name. |
 | `src/client/cmm.ts` | Pure, DOM-free `.cmm` parser producing `@molstudio/core`'s `MarkerSet[]`. |
 | `src/client/file-view.tsx` | The viewer's leaf components (`BioFileView`, `StructureTabView`, `BioNotice`). Every payload carries a `kind`, so there is one render path. |
 | `src/client/theme.ts` | DSH colour-scheme detection (mirrors the host's own logic). |
@@ -183,9 +181,9 @@ These were read out of the installed `dsh-better-sidebar` and
    `inject` list, or the plugin would sit pending forever on a host without it.
    Registration goes through `ctx.inject(['betterSidebar'], …)`.
 
-8. **One style element id per owner.** Both `index.tsx` and `browser.tsx` inject
-   a stylesheet with the "create it if it is not already there" pattern; a shared
-   id makes whichever runs second inject nothing, silently.
+8. **One style element id per owner.** `index.tsx` and the notices module each
+   inject a stylesheet with the "create it if it is not already there" pattern; a
+   shared id makes whichever runs second inject nothing, silently.
    `tests/style-ids.test.ts` pins uniqueness.
 
 9. **Reload replaces, it does not append — keyed on label AND kind.**

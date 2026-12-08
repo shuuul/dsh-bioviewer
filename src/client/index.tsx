@@ -2,9 +2,8 @@
  * Client half of dsh-bioviewer.
  *
  * It is a pure **consumer** of the third-party `dsh-better-sidebar` service: it
- * registers one file viewer per biomolecular format, a "BioViewer" browser tab,
- * the single MolStudio workspace tab, and a file action, and owns no state of
- * its own. Everything the host needs is in the descriptors.
+ * registers one file viewer per biomolecular format, the single MolStudio
+ * workspace tab, and a file action, and owns no state of its own. Everything the host needs is in the descriptors.
  *
  * Two host behaviours shape the design, both read out of the installed
  * `dsh-better-sidebar@0.28.2` rather than assumed:
@@ -41,7 +40,6 @@ import {
   WORKSPACE_TAB_ID,
 } from "./agent-opens";
 import { fetchBioBytes } from "./bytes";
-import { BioBrowser } from "./browser";
 import { parseCmmMarkerSets } from "./cmm";
 import { formatLabel, t } from "./copy";
 import { BioFileView, StructureTabView } from "./file-view";
@@ -62,7 +60,6 @@ export const inject: readonly string[] = [];
 /** Every viewer id is namespaced; better-sidebar throws on a duplicate id. */
 const ID_PREFIX = "dsh-bioviewer";
 /** Descriptor ids that must stay unique across the whole registry. */
-const TAB_ID = `${ID_PREFIX}:browser`;
 const GZIP_VIEWER_ID = `${ID_PREFIX}:gzip`;
 /** Above the built-ins (markdown/html = 0, code = -100) so our sniff gets a turn first. */
 const GZIP_VIEWER_PRIORITY = 10;
@@ -70,10 +67,10 @@ const GZIP_VIEWER_PRIORITY = 10;
 /**
  * Id of the style element this module owns.
  *
- * It must stay distinct from every other style element the plugin injects:
- * `./browser.tsx` owns its own sheet and uses the same "create it if it is not
- * there yet" pattern, so a shared id would make whichever runs second silently
- * inject nothing. `tests/style-ids.test.ts` pins the uniqueness.
+ * It must stay distinct from every other style element the plugin injects
+ * (`./notices.css` has its own), because both use the same "create it if it is
+ * not there yet" pattern and a shared id would make whichever runs second
+ * silently inject nothing. `tests/style-ids.test.ts` pins the uniqueness.
  */
 const STYLE_ELEMENT_ID = "dsh-bioviewer-core-styles";
 
@@ -296,7 +293,7 @@ function registerBioFileAction(ctx: Context): () => void {
   });
 }
 
-/** Register the viewers, the compressed-file sniffer and the browser tab. */
+/** Register the viewers, the compressed-file sniffer, the workspace and the action. */
 function registerAll(ctx: Context): void {
   ctx.effect(() => injectStyles(), "dsh-bioviewer: viewer styles");
 
@@ -366,20 +363,6 @@ function registerAll(ctx: Context): void {
     "dsh-bioviewer: compressed viewer",
   );
 
-  ctx.effect(
-    () =>
-      ctx.betterSidebar.registerTab({
-        id: TAB_ID,
-        title: () => t(activeLocale(), "tab.browser"),
-        description: () => t(activeLocale(), "tab.browserDescription"),
-        icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
-        order: 45,
-        single: true,
-        component: ({ ctx: tabCtx, scope, visible }): ReactNode =>
-          createElement(BioBrowser, { ctx: tabCtx, scope, visible }),
-      }),
-    "dsh-bioviewer: browser tab",
-  );
 
   // The one surface that holds N objects: `<StudioWorkspace>`, whose own tab bar
   // is the multi-tab surface (spec 012). `single` keeps exactly one per session,

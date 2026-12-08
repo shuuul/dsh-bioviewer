@@ -179,7 +179,8 @@ bun run verify:fast
 
 ## Limitations
 
-The workspace browser lists one directory level.
+`bio_open` opens one object per MolStudio tab; nothing moves an existing object
+into a new tab.
 
 ## License
 

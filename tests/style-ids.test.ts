@@ -2,7 +2,7 @@
  * Guards against a class of bug that is invisible until the UI looks broken:
  * two modules injecting a stylesheet under the SAME element id.
  *
- * Both `src/client/index.tsx` and `src/client/browser.tsx` inject their sheet
+ * `src/client/index.tsx` injects the core sheet
  * with the same "create the element only if it is not already there" pattern.
  * If the ids collide, whichever runs second finds the element and injects
  * nothing — so one of the two sheets silently never reaches the document. There
@@ -34,7 +34,11 @@ describe("injected stylesheet ids", () => {
   test("every STYLE_ELEMENT_ID declaration uses a distinct id", () => {
     const declared = styleIds();
     // Guard against the scan silently matching nothing and passing vacuously.
-    expect(declared.length).toBeGreaterThanOrEqual(2);
+    // One owner is the current floor: `index.tsx` is the only module that still
+    // owns a `<style>` element (the browser tab, which had its own sheet, was
+    // removed in spec 012). The guard stays so a future second sheet cannot be
+    // added without this test noticing.
+    expect(declared.length).toBeGreaterThanOrEqual(1);
 
     const byId = new Map<string, string[]>();
     for (const { file, id } of declared) {

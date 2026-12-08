@@ -10,7 +10,7 @@
 
 - PDB / mmCIF / Binary CIF、MRC 密度图、小分子，以及 Chimera `.cmm` 标记（可与密度图叠图）
 - 工具栏里的 **Metrics**（Q-score / map-model CC / DockQ / 半图 FSC / pLDDT）、**Align**（结构叠合，含 TM-align 与 US-align）与 **Fit map**（VESPER 拟合）都由内嵌 wasm 驱动
-- 所有格式支持 `.gz`；「BioViewer」tab 浏览工作区，「BioViewer 工作台」tab 用 MolStudio 自己的标签栏同时装多个对象；跟随 DSH 明暗主题与界面语言
+- 所有格式支持 `.gz`；「BioViewer 工作台」用 MolStudio 自己的标签栏同时装多个结构、密度图与标记；跟随 DSH 明暗主题与界面语言
 - 文件被改写时**替换**重载，不叠加
 - 模型可用 `bio_open` 把文件或数据库条目（`pdb:1cbs`、`alphafold:P00533`、`emdb:EMD-1234`）打开成工作台里的一个新 MolStudio 标签
 
@@ -91,7 +91,7 @@ dsh plugin --profile web add "link:$PWD"
 
 ## 使用
 
-侧边栏 `+` 菜单打开「BioViewer」浏览工作区，或打开「BioViewer 工作台」——它仍然只有一个侧边栏 tab，里面是 MolStudio 自己的标签栏，可同时放多个结构、密度图与标记，关掉工作台 tab 就一起释放。从文件树 / 聊天链接点击受支持的文件仍按原来的方式开独立 tab（文件被改写时按标签替换重载）；要把文件送进工作台，在文件树上打开该文件的行菜单，选「在 BioViewer 工作台中打开」。`.gz` 与未压缩文件用法相同。
+侧边栏 `+` 菜单打开「BioViewer 工作台」——它只有一个侧边栏 tab，里面是 MolStudio 自己的标签栏，可同时放多个结构、密度图与标记，关掉工作台 tab 就一起释放。从文件树 / 聊天链接点击受支持的文件仍按原来的方式开独立 tab（文件被改写时按标签替换重载）；要把文件送进工作台，在文件树上打开该文件的行菜单，选「在 BioViewer 工作台中打开」。`.gz` 与未压缩文件用法相同。
 
 ## Agent 打开与分析
 
@@ -112,7 +112,7 @@ bun run verify:fast
 
 ## 已知限制
 
-工作区浏览器只列一层。
+`bio_open` 一次只开一个对象，一个 MolStudio 标签内不做「再开一个并把当前对象搬过去」。
 
 ## 许可证
 
