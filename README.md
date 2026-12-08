@@ -99,7 +99,7 @@ dsh plugin --profile web add "link:$PWD"
 
 ## 开发
 
-Bun **1.4.5**。`bun run verify:fast` 是 pre-push 与 CI 的门禁。架构与宿主契约见 [AGENTS.md](AGENTS.md)；规格见 [规格索引](specs/README.md)；旧版证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
+Bun **1.4.5**。`bun run verify:fast` 是 pre-push 与 CI 的门禁。架构与宿主契约见 [AGENTS.md](AGENTS.md)；规格见 [规格索引](specs/README.md)；旧版证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。手动核对用的结构、密度图、小分子与标记样例在 [samples/](samples/)，不随 npm 包分发。
 
 ```sh
 bun install

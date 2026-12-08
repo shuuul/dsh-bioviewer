@@ -138,7 +138,9 @@ supported list.
 
 Bun **1.4.5**. `bun run verify:fast` is the pre-push and CI gate. Architecture
 and host contracts: [AGENTS.md](AGENTS.md). Specs: [spec index](specs/README.md).
-Older evidence lives in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+Older evidence lives in [docs/VERIFICATION.md](docs/VERIFICATION.md). Ready-to-open
+structure, map, molecule and marker fixtures live in [samples/](samples/); they are not
+shipped in the npm package.
 
 ```sh
 bun install
