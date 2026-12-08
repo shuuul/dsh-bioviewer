@@ -360,7 +360,14 @@ function registerBioFileAction(ctx: Context): () => void {
 
 /** Register the viewers, the compressed-file sniffer, the workspace and the action. */
 function registerAll(ctx: Context): void {
-  ctx.effect(() => injectStyles(), "dsh-bioviewer: viewer styles");
+  ctx.effect(
+    () =>
+      guarded("the stylesheet", () => {
+        injectStyles();
+        return () => {};
+      }),
+    "dsh-bioviewer: viewer styles",
+  );
 
   // The loops go first (see `registerAgentLoops`) and only when the service can
   // actually serve them: both read the sidebar snapshot and subscribe to it, so
@@ -514,6 +521,12 @@ export function apply(ctx: Context): void {
   // soon as better-sidebar is up (order-independent), and a host without it
   // simply activates this plugin and registers nothing.
   ctx.inject(["betterSidebar"], (scoped) => {
-    registerAll(scoped);
+    // Last line of defence: a throw here would surface as a failed activation of
+    // the whole plugin, taking the viewers down with the part that broke.
+    try {
+      registerAll(scoped);
+    } catch (error) {
+      console.warn("[dsh-bioviewer] registration stopped early", error);
+    }
   });
 }
