@@ -60,7 +60,7 @@ Keep frontmatter flat scalar and the two index tables numerically ascending.
 its unfinished browser/UI checks completed without fresh evidence in the active spec.
 The dependency-free validator runs from cwd, and regression fixtures execute the real
 script. CI must run the shared gate on Markdown/spec-only PRs too. Preserve Bun
-1.4.4 in packageManager/CI (update both deliberately) and the existing manual-only
+1.4.5 in packageManager/CI (update both deliberately) and the existing manual-only
 release policy; a spec-system change is not permission to add release automation.
 
 ## Architecture

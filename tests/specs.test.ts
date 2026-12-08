@@ -194,13 +194,18 @@ test("historical verification bytes and migration link are preserved", () => {
 });
 test("local and CI gates keep spec validation before build and include docs-only changes", () => {
   const manifest = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
-  expect(manifest.packageManager).toBe("bun@1.4.4");
+  // The version itself is not pinned here: a bump is `packageManager` + CI in
+  // one change, and what must never drift is those two agreeing.
+  const pinned = /^bun@(\d+\.\d+\.\d+)$/.exec(manifest.packageManager)?.[1];
+  expect(pinned).toMatch(/^\d+\.\d+\.\d+$/);
   expect(manifest.scripts["check:specs"]).toBe("bun scripts/check-specs.mjs");
   const gate: string = manifest.scripts["verify:fast"];
   expect(gate).toContain("bun run check:specs");
   expect(gate.indexOf("bun run check:specs")).toBeLessThan(gate.indexOf("bun run build"));
   const workflow = readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8");
-  expect(workflow).toContain('bun-version: "1.4.4"');
+  expect(workflow).toContain('bun-version: "' + pinned + '"');
+  expect(workflow).toContain("key: bun-" + pinned + "-${{ runner.os }}-");
+  expect(workflow).toContain("restore-keys: bun-" + pinned + "-${{ runner.os }}-");
   expect(workflow).toContain("run: bun run verify:fast");
   expect(workflow).toContain("pull_request:");
   expect(workflow).not.toContain("paths-ignore:");
