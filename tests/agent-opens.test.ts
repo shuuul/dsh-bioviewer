@@ -543,6 +543,32 @@ describe("startAgentOpens", () => {
     stop();
   });
 
+  loopTest("picks up a session id that changed without a subscribe callback", async () => {
+    // Restoring a session on boot does not necessarily notify: the snapshot is
+    // already correct, so no change event fires. A loop that trusted its cached
+    // id would then poll the previous conversation for the page's whole life.
+    const seen: string[] = [];
+    const impl = (async (input: string | URL | Request) => {
+      seen.push(new URL(String(input)).searchParams.get("sessionId") ?? "");
+      return json({ ok: true, value: { request: null } });
+    }) as unknown as typeof fetch;
+    let session = "s1";
+    const stop = startAgentOpens({
+      getSessionId: () => session,
+      subscribeSession: () => () => {},
+      sink: { openFile: () => {}, openTab: () => {} },
+      fetchImpl: impl,
+      routeUrl,
+      retryDelayMs: 5,
+      minPollIntervalMs: 10,
+    });
+    await until(() => seen.length >= 2);
+    session = "s2";
+    await until(() => seen.includes("s2"));
+    stop();
+    expect(seen[0]).toBe("s1");
+  });
+
   loopTest("backs off on a transport failure instead of spinning", async () => {
     let attempts = 0;
     const impl = (async () => {

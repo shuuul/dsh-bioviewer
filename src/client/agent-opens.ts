@@ -426,7 +426,18 @@ export function startAgentOpens(options: AgentOpenLoopOptions): () => void {
   void (async () => {
     let backoff = 0;
     while (!stopped.signal.aborted) {
-      const current = sessionId;
+      // Re-read the id every iteration instead of trusting the cached copy. The
+      // subscription is not a guaranteed notification: a snapshot that was
+      // already correct when the page booted (a restored session) never fires a
+      // change, and the loop would then poll a stale id forever — the host parks
+      // the poll, the tool reports `no-client`, and nothing on either side looks
+      // broken. The subscription still exists, because it is what aborts a poll
+      // for a conversation the reader has left.
+      const current = readSessionId();
+      if (current !== sessionId) {
+        sessionId = current;
+        inFlight?.abort();
+      }
       if (current === undefined) {
         await sleep(retryDelay, stopped.signal);
         continue;

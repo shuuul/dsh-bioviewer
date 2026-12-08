@@ -1211,6 +1211,32 @@ describe("startAgentCommands", () => {
     expect(settled).toBe(true);
   });
 
+  test("picks up a session id that changed without a subscribe callback", async () => {
+    // The subscription is the fast path, not the only one: a page that restores
+    // a session before the loop starts never fires it, and a loop that trusted
+    // its cached id would poll the previous conversation forever while the host
+    // parked every request. Re-reading per iteration makes it self-heal.
+    const seen: string[] = [];
+    const { impl } = fetchScript((call) => {
+      seen.push(new URL(call.url).searchParams.get("sessionId") ?? "");
+      return Promise.resolve(json({ ok: true, value: { command: null } }));
+    });
+    let session = "s1";
+    const stop = startAgentCommands({
+      getSessionId: () => session,
+      subscribeSession: () => () => {},
+      fetchImpl: impl,
+      routeUrl,
+      retryDelayMs: 5,
+      minPollIntervalMs: 10,
+    });
+    await until(() => seen.length >= 2);
+    session = "s2";
+    await until(() => seen.includes("s2"));
+    stop();
+    expect(seen[0]).toBe("s1");
+  });
+
   test("waits while no session is mounted", async () => {
     let polls = 0;
     const { impl, calls } = fetchScript(() => {

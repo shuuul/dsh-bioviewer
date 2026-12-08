@@ -722,7 +722,15 @@ export function startAgentCommands(options: AgentCommandLoopOptions): () => void
   void (async () => {
     let backoff = 0;
     while (!stopped.signal.aborted) {
-      const current = sessionId;
+      // Re-read the id every iteration: `subscribeSession` is not a guaranteed
+      // notification, so a session restored before this loop started would leave
+      // it polling a stale id while the host parks every request. See the same
+      // note in `agent-opens.ts`.
+      const current = readSessionId();
+      if (current !== sessionId) {
+        sessionId = current;
+        inFlight?.abort();
+      }
       if (current === undefined) {
         await sleep(retryDelay, stopped.signal);
         continue;
