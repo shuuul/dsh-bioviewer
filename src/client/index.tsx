@@ -30,7 +30,6 @@ import type {} from "dsh-better-sidebar/client/service";
 import studioStyles from "@molstudio/react/styles.css";
 import noticeStyles from "./notices.css";
 
-import { classifyTrajectoryFile, pairTrajectoryFiles } from "@molstudio/core";
 import { BIO_FORMATS, detectBioFile, type BioFormat } from "../shared/formats";
 import { createDshFileProvider } from "./file-provider";
 import { startAgentCommands } from "./agent-commands";
@@ -48,6 +47,8 @@ import { BioFileView, StructureTabView } from "./file-view";
 import { BioViewerMarkIcon } from "./icons";
 import { activeLocale } from "./locale";
 import type { BioViewerPayload, MarkersPayload, TrajectoryPayload, ViewerPayload } from "./payload";
+import { baseName } from "./paths";
+import { pairTrajectoryPayload } from "./trajectory";
 import { BioWorkspace } from "./workspace";
 import { commandStudioFor } from "./workspaces";
 
@@ -110,12 +111,6 @@ function injectStyles(): () => void {
   };
 }
 
-/** The last path segment, for a tab/object title. */
-function baseName(path: string): string {
-  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return at === -1 ? path : path.slice(at + 1);
-}
-
 /**
  * Resolve a better-sidebar host route.
  *
@@ -146,69 +141,30 @@ function readBytes(
   });
 }
 
-/** The parent directory of a POSIX or Windows path, or `""` when none. */
-function parentDirOf(path: string): string {
-  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  if (at <= 0) return at === 0 ? "/" : "";
-  return path.slice(0, at);
-}
-
 /**
  * Auto-pair a clicked MD coordinate file with a sibling topology/structure in
- * the same directory using `GET bioviewer/ls` (`ctx.fs.listDir`) and
- * `@molstudio/core`'s `pairTrajectoryFiles`.
+ * the same directory.
+ *
+ * The pairing itself lives in `./trajectory.ts` because the agent open path
+ * needs exactly the same rule; this wrapper only supplies this module's host
+ * access (`GET bioviewer/ls` + the media route).
  */
-async function loadTrajectoryPayload(
+function loadTrajectoryPayload(
   ctx: Context,
   path: string,
   scope: { sessionId: string; cwd?: string },
   signal?: AbortSignal,
 ): Promise<TrajectoryPayload> {
-  const coordName = baseName(path);
-  const coordInfo = classifyTrajectoryFile(coordName);
-  if (coordInfo === null || coordInfo.role !== "coordinates") {
-    throw new Error(`dsh-bioviewer: "${coordName}" is not a supported MD coordinate trajectory.`);
-  }
   const provider = createDshFileProvider({ sessionId: scope.sessionId });
-  const dir = parentDirOf(path);
-  const listing = await provider.listDir(dir === "" ? scope.cwd : dir, signal);
-  const siblingModels = listing.entries.filter((entry) => {
-    if (entry.kind !== "file" || entry.path === path) return false;
-    try {
-      const info = classifyTrajectoryFile(entry.name);
-      return info?.role === "model";
-    } catch {
-      return false;
-    }
-  });
-  const paired = pairTrajectoryFiles([{ name: coordName, path }, ...siblingModels]);
-  const match = paired.pairs.find((pair) => pair.coordinates.path === path);
-  if (match === undefined) {
-    throw new Error(
-      `dsh-bioviewer: "${coordName}" requires a matching topology or structure file (.psf, .prmtop, .gro, .pdb) in the same folder, or open it from the workspace "+" -> Load trajectory dialog.`,
-    );
-  }
-  const [modelBytes, coordBytes] = await Promise.all([
-    readBytes(ctx, match.model.path, scope, signal),
-    readBytes(ctx, path, scope, signal),
-  ]);
-  const decoder = new TextDecoder();
-  return {
-    kind: "trajectory",
+  return pairTrajectoryPayload(
     path,
-    title: detectBioFile(path)?.baseName ?? coordName,
-    model: {
-      label: match.model.name,
-      format: match.modelFormat,
-      data: match.modelIsBinary ? modelBytes.bytes : decoder.decode(modelBytes.bytes),
+    scope,
+    {
+      listDir: (dir, inner) => provider.listDir(dir, inner),
+      readBytes: (target, inner) => readBytes(ctx, target, scope, inner),
     },
-    coordinates: {
-      label: coordName,
-      format: match.coordinatesFormat,
-      data: match.coordinatesIsBinary ? coordBytes.bytes : decoder.decode(coordBytes.bytes),
-    },
-    gzip: modelBytes.gzip || coordBytes.gzip,
-  };
+    signal,
+  );
 }
 
 /** Read one bio file and hand it to the Mol* viewer. */
@@ -310,6 +266,14 @@ function registerAgentLoops(ctx: Context): void {
           const sessionId = ctx.betterSidebar.getSnapshot().sessionId;
           if (sessionId === undefined) throw new Error("dsh-bioviewer: no session is mounted");
           return readBytes(ctx, path, { sessionId }, signal);
+        },
+        // `bio_open` on an MD coordinate file pairs it with a sibling topology
+        // exactly like a file-tree click, through the same route the file
+        // provider lists.
+        pairTrajectory: (path, signal) => {
+          const sessionId = ctx.betterSidebar.getSnapshot().sessionId;
+          if (sessionId === undefined) throw new Error("dsh-bioviewer: no session is mounted");
+          return loadTrajectoryPayload(ctx, path, { sessionId }, signal);
         },
         onError: (error) => {
           console.warn("[dsh-bioviewer] the agent-open poll failed", error);

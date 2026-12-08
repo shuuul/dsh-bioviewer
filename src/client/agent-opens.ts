@@ -25,7 +25,7 @@
  */
 import { isOpenRequest, type OpenRequest } from "../shared/opens";
 import { loadIntoStudio } from "./load";
-import { payloadFromOpenRequest, type ReadBioFile } from "./open-payload";
+import { payloadFromOpenRequest, type PairTrajectory, type ReadBioFile } from "./open-payload";
 import type { ViewerPayload } from "./payload";
 import {
   clearOpening,
@@ -204,8 +204,9 @@ export async function openInWorkspace(
   request: OpenRequest,
   readFile: ReadBioFile,
   signal?: AbortSignal,
+  pair?: PairTrajectory,
 ): Promise<WorkspaceDelivery> {
-  const payload = await payloadFromOpenRequest(request, readFile, signal);
+  const payload = await payloadFromOpenRequest(request, readFile, signal, pair);
   return openPayloadInWorkspace(workspace, payload, request.title, signal);
 }
 
@@ -222,8 +223,9 @@ export async function addToWorkspace(
   request: OpenRequest,
   readFile: ReadBioFile,
   signal?: AbortSignal,
+  pair?: PairTrajectory,
 ): Promise<WorkspaceDelivery> {
-  const payload = await payloadFromOpenRequest(request, readFile, signal);
+  const payload = await payloadFromOpenRequest(request, readFile, signal, pair);
   const studio = await workspace.activeStudio();
   await loadIntoStudio(studio, payload, signal);
   return { via: "workspace", tabId: workspace.activeTabId };
@@ -289,6 +291,13 @@ export interface AgentOpenLoopOptions {
   readonly sink: OpenSink;
   /** Fetch a workspace file's bytes so `bio_add` can load it into a live studio. */
   readonly readFile?: ReadBioFile;
+  /**
+   * Pair an MD coordinate file with its topology sibling.
+   *
+   * `bio_open traj.xtc` reaches the same rule a file-tree click does, so the
+   * model is not the one caller that cannot open a trajectory.
+   */
+  readonly pairTrajectory?: PairTrajectory;
   readonly fetchImpl?: typeof fetch;
   readonly routeUrl?: (route: string) => string;
   /** Reports transport failures; the loop keeps running. */
@@ -332,7 +341,7 @@ export function startAgentOpens(options: AgentOpenLoopOptions): () => void {
     });
 
   const addToStudio = (handle: StudioHandle, request: OpenRequest): void => {
-    void payloadFromOpenRequest(request, readFile, stopped.signal)
+    void payloadFromOpenRequest(request, readFile, stopped.signal, options.pairTrajectory)
       .then((payload) => loadIntoStudio(handle.studio, payload, stopped.signal))
       .catch((error: unknown) => {
         handle.reportError(error);
@@ -355,7 +364,7 @@ export function startAgentOpens(options: AgentOpenLoopOptions): () => void {
     if (request.mode === "open") {
       try {
         if (workspace !== undefined) {
-          await openInWorkspace(workspace, request, readFile, stopped.signal);
+          await openInWorkspace(workspace, request, readFile, stopped.signal, options.pairTrajectory);
           return;
         }
         const opened = await ensureWorkspace(options.sink, sessionId, {
@@ -363,7 +372,7 @@ export function startAgentOpens(options: AgentOpenLoopOptions): () => void {
           timeoutMs: options.workspaceOpenTimeoutMs ?? WORKSPACE_OPEN_TIMEOUT_MS,
         });
         if (opened !== undefined) {
-          await openInWorkspace(opened, request, readFile, stopped.signal);
+          await openInWorkspace(opened, request, readFile, stopped.signal, options.pairTrajectory);
           return;
         }
       } catch (error) {
@@ -374,7 +383,7 @@ export function startAgentOpens(options: AgentOpenLoopOptions): () => void {
       }
     } else if (workspace !== undefined) {
       try {
-        await addToWorkspace(workspace, request, readFile, stopped.signal);
+        await addToWorkspace(workspace, request, readFile, stopped.signal, options.pairTrajectory);
       } catch (error) {
         options.onError?.(error);
       }
