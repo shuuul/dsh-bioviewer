@@ -11,7 +11,7 @@ import { Studio, type StudioTheme } from "@molstudio/react";
 import type { MolStudio, StudioObject } from "@molstudio/core";
 import studioCss from "@molstudio/react/styles.css";
 import browserCss from "../../src/client/browser.css";
-import { STUDIO_OPTIONS } from "../../src/client/surface-engine";
+import { STUDIO_OPTIONS } from "../../src/client/engines";
 import frameCss from "./frame.css";
 
 const ICON = "./icon.png";

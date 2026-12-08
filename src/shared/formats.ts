@@ -18,11 +18,15 @@
  *
  * ── Routing model (why `exts` holds plain extensions only) ────────────────
  * better-sidebar matches a file viewer descriptor's `exts` against the LAST
- * dot segment of the path (`node_modules/dsh-better-sidebar/src/client/paths.ts:104`):
+ * dot segment of the path (`node_modules/dsh-better-sidebar/src/client/paths.ts:105`):
  *
- *     extOf(path) { const at = path.lastIndexOf('.'); ... path.slice(at + 1).toLowerCase() }
+ *     extOf(path) {
+ *       const at = path.lastIndexOf('.')
+ *       const base = path.slice(at + 1).toLowerCase()
+ *       return base.includes('/') || base.includes('\\') ? '' : base
+ *     }
  *
- * measured against the installed 0.30.1 source:
+ * measured against the installed 0.33.0 source:
  *     extOf("1abc.pdb")     -> "pdb"
  *     extOf("1abc.pdb.gz")  -> "gz"
  *     extOf("/data/map.mrc.gz") -> "gz"

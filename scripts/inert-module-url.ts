@@ -2,12 +2,12 @@
  * A reserved-domain placeholder for `import.meta.url` in every browser bundle
  * this repo builds.
  *
- * `@molstudio/core` 0.1.6 resolves its wasm module and its surface worker from
+ * `@molstudio/core` resolves every wasm module and every compute worker from
  * `import.meta.url` (`dist/compute/wasm-core.js`: `new URL("../assets/molstudio-wasm-engine.wasm", import.meta.url)`;
- * `dist/compute/worker-engine.js`: `new Worker(new URL("./worker.js", import.meta.url), { type: "module" })`).
- * This repo passes both assets explicitly (`src/client/surface-engine.ts`), so
- * those defaults are dead code — but a browser bundle cannot just leave the
- * expression alone:
+ * `dist/compute/worker-engine.js`: `new Worker(new URL("./worker.js", import.meta.url), { type: "module" })`,
+ * and the same pattern for the metrics/trajectory/vesper engines). This repo
+ * passes every asset explicitly (`src/client/engines.ts`), so those defaults are
+ * dead code — but a browser bundle cannot just leave the expression alone:
  *
  * - The client half is a classic script, where Bun inlines the *build machine's*
  *   absolute path, so the published `lib/client.js` would carry

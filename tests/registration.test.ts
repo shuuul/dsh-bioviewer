@@ -34,12 +34,12 @@ const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { na
  * Built-in descriptor ids that must not be re-registered.
  *
  * Tabs come from guide §4.4. Viewers are extracted VERBATIM from the shipped
- * `builtinViewers()` below — the shipped bundle registers four (markdown, html,
- * jsonl, code) while guide §5.4 still documents three, so this list is derived
- * from the artifact and only cross-checked against the guide.
+ * `builtinViewers()` below — the shipped bundle registers five (markdown, html,
+ * jsonl, media, code) while guide §5.4 still documents three, so this list is
+ * derived from the artifact and only cross-checked against the guide.
  */
 const BUILTIN_TAB_IDS = ["editor", "git", "subagent", "sidechat", "diff", "terminal-bottom"];
-const BUILTIN_VIEWER_IDS = ["markdown", "html", "jsonl", "code"];
+const BUILTIN_VIEWER_IDS = ["markdown", "html", "jsonl", "media", "code"];
 
 /** Legal `fetchStrategy` values, mirrored from the installed `FileFetchStrategy` union. */
 const FETCH_STRATEGIES = ["none", "fsRead", "mediaUrl", "custom", "binary-download"];
@@ -50,11 +50,30 @@ const FETCH_STRATEGIES = ["none", "fsRead", "mediaUrl", "custom", "binary-downlo
 
 const shipped = readFileSync(shippedClientJs, "utf8");
 
+/**
+ * The identifier `matchFileViewer` calls to resolve an extension.
+ *
+ * It is NOT always `extOf`: 0.33 bundles a second, unrelated `extOf` for the
+ * media preview (a regex-based audio check at `dist/…/MediaPreview`), so esbuild
+ * renamed the registry one to `extOf$1`. Binding a parameter called `extOf`
+ * while the matcher calls `extOf$1` throws `ReferenceError: extOf$1 is not
+ * defined`, so the name is read from the matcher's own body instead of assumed.
+ */
+const MATCHER_EXT_NAME = (() => {
+  const matcherSrc = extractArrowFunction(shipped, "matchFileViewer");
+  const match = /const ext = ([A-Za-z_$][\w$]*)\(path\)/.exec(matcherSrc);
+  if (match === null) {
+    throw new Error("installed dsh-better-sidebar matchFileViewer no longer computes an extension with <fn>(path)");
+  }
+  return match[1];
+})();
+
 /** The host's own extension rule, run verbatim: it takes the LAST dot segment. */
 const hostExtOf = ((): ((path: string) => string) => {
-  const match = /function extOf\(path\)\s*\{[\s\S]*?\n\t\t\}/.exec(shipped);
-  if (!match) throw new Error("installed dsh-better-sidebar no longer ships extOf()");
-  return new Function(`${match[0]}; return extOf;`)() as (path: string) => string;
+  const name = MATCHER_EXT_NAME.replace(/[$]/g, "\\$");
+  const match = new RegExp(`function ${name}\\(path\\)\\s*\\{[\\s\\S]*?\\n\\t\\t\\}`).exec(shipped);
+  if (match === null) throw new Error(`installed dsh-better-sidebar no longer ships function ${MATCHER_EXT_NAME}()`);
+  return new Function(`${match[0]}; return ${MATCHER_EXT_NAME};`)() as (path: string) => string;
 })();
 
 /** The extensions better-sidebar hands to DSH's own document preview. */
@@ -135,8 +154,10 @@ function makeHostMatcher(descriptors: Descriptor[]): (path: string, head?: Uint8
   const matcherSrc = extractArrowFunction(shipped, "matchFileViewer");
   const viewers = new Map(descriptors.map((d) => [d.id, d]));
   const isViewerEnabled = (): boolean => true;
+  // The parameter must carry the name the matcher itself calls (see
+  // MATCHER_EXT_NAME): a free identifier would throw instead of matching.
   return new Function(
-    "extOf",
+    MATCHER_EXT_NAME,
     "viewers",
     "isViewerEnabled",
     `${matcherSrc}; return matchFileViewer;`,
@@ -221,7 +242,7 @@ function makeCtx(options: CtxOptions): Recorder {
   let insideEffect = false;
 
   const sidebar: Record<string, unknown> = {
-    version: "0.30.1",
+    version: "0.33.0",
     features: ["hostRouteUrl", "openFile"],
     registerTab(descriptor: Descriptor): () => void {
       if (!insideEffect) registrationsOutsideEffect.push(`registerTab(${descriptor.id})`);

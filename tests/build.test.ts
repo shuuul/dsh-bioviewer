@@ -37,7 +37,7 @@ import {
 } from "typescript";
 
 import { BIO_EXTENSIONS } from "../src/shared/formats";
-import { MOLSTUDIO_WASM_BASE64, MOLSTUDIO_WASM_BYTES } from "../src/client/generated/molstudio-assets";
+import { MOLSTUDIO_ENGINES } from "../src/client/generated/molstudio-assets";
 
 const root = join(import.meta.dir, "..");
 const libDir = join(root, "lib");
@@ -475,32 +475,39 @@ describe("C3 client bundle purity", () => {
 });
 
 // ---------------------------------------------------------------------------
-// C4 — the wasm surface engine is carried by the bundle
+// C4 — the wasm engines are carried by the bundle
 // ---------------------------------------------------------------------------
 
-describe("C4 embedded surface-engine assets", () => {
-  // The plugin owns no asset route (AGENTS.md, host contracts): the 0.1.6 wasm
-  // module and its worker have to travel inside `client.js`, or the engine
-  // silently degrades to Mol*'s slower parsed isosurface with no error anywhere.
-  // Bun keeps ``data:…,${base64}`` as a concatenation, so the payload is located
-  // by its generated constant rather than by the URL prefix.
+describe("C4 embedded engine assets", () => {
+  // The plugin owns no asset route (AGENTS.md, host contracts): every
+  // `@molstudio/core` wasm module — surface, metrics, trajectory, vesper — and
+  // its worker have to travel inside `client.js`, or the engine silently
+  // degrades to a slower or missing path with no error anywhere. `<Studio>` 0.3
+  // exposes metrics/fit from its toolbar, so an embedded-but-missing engine is a
+  // button that always fails.
   const WASM_URL_PREFIX = "data:application/wasm;base64,";
 
-  test("the bundle carries exactly one wasm data URL, and it is a wasm module", () => {
+  test("the bundle carries one wasm data URL per engine, and each decodes to a wasm module", () => {
     const src = readArtifact(clientHalf);
-    expect(src.split(WASM_URL_PREFIX).length - 1).toBe(1);
-    const at = src.indexOf(MOLSTUDIO_WASM_BASE64);
-    expect(at).toBeGreaterThan(0);
-    const module = Buffer.from(src.slice(at, at + MOLSTUDIO_WASM_BASE64.length), "base64");
-    console.log(`[C4] embedded wasm module ${module.byteLength} B, base64 ${Math.round(MOLSTUDIO_WASM_BASE64.length / 1024)} KiB`);
-    expect(module.byteLength).toBe(MOLSTUDIO_WASM_BYTES);
-    expect(module.subarray(0, 4).toString("latin1")).toBe("\u0000asm");
+    expect(src.split(WASM_URL_PREFIX).length - 1).toBeGreaterThanOrEqual(1);
+    for (const [key, asset] of Object.entries(MOLSTUDIO_ENGINES)) {
+      // Each base64 payload appears exactly once: a duplicated copy would mean a
+      // second, unsynced snapshot of the module rode along.
+      expect(src.split(asset.wasmBase64).length - 1, key).toBe(1);
+      const at = src.indexOf(asset.wasmBase64);
+      const module = Buffer.from(src.slice(at, at + asset.wasmBase64.length), "base64");
+      expect(module.byteLength, key).toBe(asset.wasmBytes);
+      expect(module.subarray(0, 4).toString("latin1"), key).toBe("\u0000asm");
+      console.log(
+        `[C4] ${key}: ${module.byteLength} B module, base64 ${Math.round(asset.wasmBase64.length / 1024)} KiB`,
+      );
+    }
   });
 
   test("the bundle ships no build-machine path", () => {
     const src = readArtifact(clientHalf);
     // Bun would otherwise inline `import.meta.url` as a `file:///Users/<builder>/…`
-    // URL taken from the 0.1.6 compute modules; scripts/build.ts defines an inert
+    // URL taken from the compute modules; scripts/build.ts defines an inert
     // URL instead so the artifact stays portable and the dead defaults stay dead.
     expect(src).not.toMatch(/file:\/\/\//);
     expect(src).not.toContain(root);

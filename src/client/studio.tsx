@@ -40,7 +40,7 @@ import type { StudioLike } from "./load";
 import type { StudioLocale } from "./locale";
 import type { MarkersPayload, StructurePayload, ViewerPayload } from "./payload";
 import { registerStudio } from "./studios";
-import { STUDIO_OPTIONS } from "./surface-engine";
+import { STUDIO_OPTIONS } from "./engines";
 import { useViewerLocale } from "./use-locale";
 
 export interface BioViewerProps {
@@ -138,7 +138,7 @@ export function BioViewer({ payload, theme, sessionId }: BioViewerProps): ReactE
 
   let overlay: ReactElement | null = null;
   if (studio === null && studioError !== null) {
-    // `MolStudio.create` (or a rejected `onReady` promise in 0.1.9) failed:
+    // `MolStudio.create` (or a rejected `onReady` promise) failed:
     // the pane must not keep a spinner running under an error the reader can
     // retry, and the banner below stays quiet while the card carries it.
     overlay = (

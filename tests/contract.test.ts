@@ -26,7 +26,7 @@ const shippedClientJs = join(sidebarDir, "lib/client.js");
 
 /** The guide's built-in descriptor ids that must not be re-registered (§4.4 / §5.4). */
 const BUILTIN_TAB_IDS = ["editor", "git", "subagent", "sidechat", "diff", "terminal-bottom"];
-const BUILTIN_VIEWER_IDS = ["markdown", "html", "code"];
+const BUILTIN_VIEWER_IDS = ["markdown", "html", "jsonl", "media", "code"];
 
 /** The extensions better-sidebar's `canOpen` hands to DSH's own document preview (§5.4). */
 const GUIDE_HOST_OWNED_EXTS = [
@@ -91,8 +91,8 @@ describe("C6 installed dsh-better-sidebar contract", () => {
     const range = ourPkg.peerDependencies["dsh-better-sidebar"];
     expect(range).toBeDefined();
     // The exact installed version must be inside the declared range; the range
-    // itself may span lines (`>=0.28.0 <0.31.0` accepts both a 0.28 pin and the
-    // tested 0.30.x), so semver, not a major.minor string compare, is the check.
+    // itself may span lines (`>=0.30.0 <0.34.0` accepts both a 0.30 pin and the
+    // tested 0.33.x), so semver, not a major.minor string compare, is the check.
     console.log(`[C6] installed dsh-better-sidebar ${sidebarPkg.version}, declared peer range ${range}`);
     expect(Bun.semver.satisfies(sidebarPkg.version, range!)).toBe(true);
   });
