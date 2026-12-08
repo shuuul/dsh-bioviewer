@@ -220,6 +220,13 @@ type AgentOpensMode =
 interface CtxOptions {
   withSidebar: boolean;
   agentOpens?: AgentOpensMode;
+  /**
+   * Descriptor id whose `registerTab` throws, modelling a service that rejects
+   * one descriptor (a field a newer version requires, a duplicate id, …).
+   */
+  throwTab?: string;
+  /** Same, for `registerFileAction`. */
+  throwFileAction?: boolean;
 }
 
 /**
@@ -248,6 +255,7 @@ function makeCtx(options: CtxOptions): Recorder {
     features: ["hostRouteUrl", "openFile"],
     registerTab(descriptor: Descriptor): () => void {
       if (!insideEffect) registrationsOutsideEffect.push(`registerTab(${descriptor.id})`);
+      if (options.throwTab === descriptor.id) throw new Error(`fake: registerTab(${descriptor.id}) exploded`);
       tabs.push(descriptor);
       return () => {
         const at = tabs.indexOf(descriptor);
@@ -264,6 +272,7 @@ function makeCtx(options: CtxOptions): Recorder {
     },
     registerFileAction(descriptor: Descriptor): () => void {
       if (!insideEffect) registrationsOutsideEffect.push(`registerFileAction(${descriptor.id})`);
+      if (options.throwFileAction === true) throw new Error("fake: registerFileAction exploded");
       fileActions.push(descriptor);
       return () => {
         const at = fileActions.indexOf(descriptor);
@@ -445,6 +454,34 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     (clientModule.apply as (ctx: unknown) => void)(rec.ctx);
     console.log(`[C4] ctx.inject calls: ${JSON.stringify(rec.injectCalls)}`);
     expect(rec.injectCalls).toEqual([["betterSidebar"]]);
+  });
+
+  test("the agent loops register before any viewer, tab or row action", () => {
+    // The loops are the model-facing contract: a session with no loop queues
+    // every `bio_open` forever and answers `no-client` to every `bio_measure`,
+    // while the viewers keep rendering files. That failure is invisible in
+    // production (nothing throws), so the ORDER is pinned here.
+    const rec = makeCtx({ withSidebar: true });
+    (clientModule.apply as (ctx: unknown) => void)(rec.ctx);
+    const opens = rec.effectLabels.indexOf("dsh-bioviewer: agent opens");
+    const commands = rec.effectLabels.indexOf("dsh-bioviewer: agent commands");
+    const firstViewer = rec.effectLabels.findIndex((label) => label.endsWith(" viewer"));
+    expect(opens).toBeGreaterThanOrEqual(0);
+    expect(commands).toBeGreaterThan(opens);
+    expect(firstViewer).toBeGreaterThan(commands);
+  });
+
+  test("one rejected registration does not take the rest of the plugin down", () => {
+    // better-sidebar is an optional peer: a descriptor it refuses must cost
+    // that descriptor, not every registration after it. `ctx.effect` propagates
+    // a throw, so without `guarded` a rejected tab would silently drop the
+    // file action, the structure tab and the viewers behind it.
+    const rec = makeCtx({ withSidebar: true, throwTab: `${pkg.name}:workspace`, throwFileAction: true });
+    (clientModule.apply as (ctx: unknown) => void)(rec.ctx);
+    expect(rec.tabs.map((tab) => tab.id)).toEqual([STRUCTURE_TAB_ID]);
+    expect(rec.viewers).toHaveLength(11);
+    expect(rec.effectLabels).toContain("dsh-bioviewer: agent opens");
+    expect(rec.effectLabels).toContain("dsh-bioviewer: agent commands");
   });
 
   test("apply(ctx) registers exactly the two expected tab types, with their shapes", () => {

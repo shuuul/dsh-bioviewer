@@ -201,6 +201,71 @@ interface BioFileActionContext extends BioFileActionRow {
 }
 
 /**
+ * Register something that can fail on its own.
+ *
+ * better-sidebar is an optional peer at `>=0.30.0`: a descriptor field a newer
+ * version added, or a service method that throws, would otherwise abort
+ * `registerAll` at whatever point it was called. `ctx.effect` does not isolate
+ * that — the throw propagates — so one bad registration would silently drop
+ * every registration after it.
+ */
+function guarded(label: string, run: () => () => void): () => void {
+  try {
+    return run();
+  } catch (error) {
+    console.warn(`[dsh-bioviewer] ${label} failed to register`, error);
+    return () => {};
+  }
+}
+
+/**
+ * The two long-poll loops, registered before anything cosmetic.
+ *
+ * They are what `bio_open` / `bio_add` / `bio_measure` / `bio_align` wait on: a
+ * session with no loop queues forever and every analysis answers `no-client`,
+ * while the viewers keep rendering and every test keeps passing. Registering
+ * them first makes a broken tab or file-action descriptor cost the UI, not the
+ * tools.
+ */
+function registerAgentLoops(ctx: Context): void {
+  ctx.effect(
+    () =>
+      startAgentOpens({
+        getSessionId: () => ctx.betterSidebar.getSnapshot().sessionId,
+        subscribeSession: (listener) => ctx.betterSidebar.subscribeState(listener),
+        sink: ctx.betterSidebar,
+        readFile: (path, signal) => {
+          const sessionId = ctx.betterSidebar.getSnapshot().sessionId;
+          if (sessionId === undefined) throw new Error("dsh-bioviewer: no session is mounted");
+          return readBytes(ctx, path, { sessionId }, signal);
+        },
+        onError: (error) => {
+          console.warn("[dsh-bioviewer] the agent-open poll failed", error);
+        },
+      }),
+    "dsh-bioviewer: agent opens",
+  );
+
+  // Receive `bio_measure` / `bio_align` commands from the host half and post
+  // their numbers back. Same long poll as the open loop plus a result POST; the
+  // labels are resolved against the active workspace tab first (what the user is
+  // looking at), then the newest per-file studio, so a command measures the
+  // canvas the reader sees.
+  ctx.effect(
+    () =>
+      startAgentCommands({
+        getSessionId: () => ctx.betterSidebar.getSnapshot().sessionId,
+        subscribeSession: (listener) => ctx.betterSidebar.subscribeState(listener),
+        getStudio: (sessionId) => commandStudioFor(sessionId),
+        onError: (error) => {
+          console.warn("[dsh-bioviewer] the agent-command poll failed", error);
+        },
+      }),
+    "dsh-bioviewer: agent commands",
+  );
+}
+
+/**
  * Add "Open in BioViewer workspace" to the file tree's row menu.
  *
  * This is the explicit way to put a file into the workspace's MolStudio tabs. A
@@ -297,6 +362,21 @@ function registerBioFileAction(ctx: Context): () => void {
 function registerAll(ctx: Context): void {
   ctx.effect(() => injectStyles(), "dsh-bioviewer: viewer styles");
 
+  // The loops go first (see `registerAgentLoops`) and only when the service can
+  // actually serve them: both read the sidebar snapshot and subscribe to it, so
+  // a better-sidebar older than those two methods degrades to "no agent
+  // requests" — while the viewers below still render files.
+  if (
+    typeof ctx.betterSidebar.getSnapshot !== "function" ||
+    typeof ctx.betterSidebar.subscribeState !== "function"
+  ) {
+    console.warn(
+      "[dsh-bioviewer] this better-sidebar does not expose the sidebar snapshot; agent-triggered tools are disabled",
+    );
+  } else {
+    registerAgentLoops(ctx);
+  }
+
   for (const format of BIO_FORMATS) {
     // Marker models (`.cmm`) take the same path as everything else now: parsed
     // into MolStudio's `MarkerSet` and drawn by `loadMarkers`. Only the loader
@@ -370,15 +450,18 @@ function registerAll(ctx: Context): void {
   // open request too, never only from the + menu.
   ctx.effect(
     () =>
-      ctx.betterSidebar.registerTab({
-        id: WORKSPACE_TAB_ID,
-        title: () => t(activeLocale(), "tab.workspace"),
-        description: () => t(activeLocale(), "tab.workspaceDescription"),
-        icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
-        order: 44,
-        single: true,
-        component: ({ scope }): ReactNode => createElement(BioWorkspace, { sessionId: scope.sessionId }),
-      }),
+      guarded("the workspace tab", () =>
+        ctx.betterSidebar.registerTab({
+          id: WORKSPACE_TAB_ID,
+          title: () => t(activeLocale(), "tab.workspace"),
+          description: () => t(activeLocale(), "tab.workspaceDescription"),
+          icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
+          order: 44,
+          single: true,
+          component: ({ scope }): ReactNode =>
+            createElement(BioWorkspace, { sessionId: scope.sessionId }),
+        }),
+      ),
     "dsh-bioviewer: workspace tab",
   );
 
@@ -386,7 +469,10 @@ function registerAll(ctx: Context): void {
   // per-file viewer (contract 1: the host re-runs that descriptor's `load()`
   // after a model write); this action is the explicit way to push a file into
   // the workspace's MolStudio tabs instead.
-  ctx.effect(() => registerBioFileAction(ctx), "dsh-bioviewer: file action");
+  ctx.effect(
+    () => guarded("the row action", () => registerBioFileAction(ctx)),
+    "dsh-bioviewer: file action",
+  );
 
   // Where an agent-opened database structure lands. It is `hidden` because it is
   // only ever opened programmatically, and it declares `createTab` because the
@@ -394,79 +480,27 @@ function registerAll(ctx: Context): void {
   // would make a second structure replace the first instead of opening beside it.
   ctx.effect(
     () =>
-      ctx.betterSidebar.registerTab({
-        id: STRUCTURE_TAB_ID,
-        title: () => t(activeLocale(), "tab.structure"),
-        icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
-        hidden: true,
-        createTab: () => {
-          structureTabSeq += 1;
-          return {
-            tab: {
-              id: `${STRUCTURE_TAB_ID}:${structureTabSeq}`,
-              type: STRUCTURE_TAB_ID,
-              title: t(activeLocale(), "tab.structure"),
-            },
-          };
-        },
-        component: ({ tab, scope }): ReactNode =>
-          createElement(StructureTabView, { path: tab.path, sessionId: scope.sessionId }),
-      }),
+      guarded("the structure tab", () =>
+        ctx.betterSidebar.registerTab({
+          id: STRUCTURE_TAB_ID,
+          title: () => t(activeLocale(), "tab.structure"),
+          icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
+          hidden: true,
+          createTab: () => {
+            structureTabSeq += 1;
+            return {
+              tab: {
+                id: `${STRUCTURE_TAB_ID}:${structureTabSeq}`,
+                type: STRUCTURE_TAB_ID,
+                title: t(activeLocale(), "tab.structure"),
+              },
+            };
+          },
+          component: ({ tab, scope }): ReactNode =>
+            createElement(StructureTabView, { path: tab.path, sessionId: scope.sessionId }),
+        }),
+      ),
     "dsh-bioviewer: structure tab",
-  );
-
-  // Receive `bio_open` requests from the host half. Long-poll, so an idle
-  // sidebar parks a single request rather than reconnecting on a timer.
-  //
-  // Guarded on purpose: the poller reads the sidebar snapshot and subscribes to
-  // its changes, and `apply()` throwing here would take the whole plugin down —
-  // including the viewers registered above — on a host whose better-sidebar is
-  // older than the two methods. Degrading to "no agent opens" is the honest
-  // outcome; silently registering nothing is not.
-  if (
-    typeof ctx.betterSidebar.getSnapshot !== "function" ||
-    typeof ctx.betterSidebar.subscribeState !== "function"
-  ) {
-    console.warn(
-      "[dsh-bioviewer] this better-sidebar does not expose the sidebar snapshot; agent-triggered tools are disabled",
-    );
-    return;
-  }
-
-  ctx.effect(
-    () =>
-      startAgentOpens({
-        getSessionId: () => ctx.betterSidebar.getSnapshot().sessionId,
-        subscribeSession: (listener) => ctx.betterSidebar.subscribeState(listener),
-        sink: ctx.betterSidebar,
-        readFile: (path, signal) => {
-          const sessionId = ctx.betterSidebar.getSnapshot().sessionId;
-          if (sessionId === undefined) throw new Error("dsh-bioviewer: no session is mounted");
-          return readBytes(ctx, path, { sessionId }, signal);
-        },
-        onError: (error) => {
-          console.warn("[dsh-bioviewer] the agent-open poll failed", error);
-        },
-      }),
-    "dsh-bioviewer: agent opens",
-  );
-
-  // Receive `bio_measure` / `bio_align` commands from the host half and post
-  // their numbers back. Same long poll as the open loop plus a result POST; the
-  // labels are resolved against the active workspace tab first (what the user is
-  // looking at), then the newest per-file studio, so a command measures the
-  // canvas the reader sees.
-  ctx.effect(
-    () =>
-      startAgentCommands({
-        getSessionId: () => ctx.betterSidebar.getSnapshot().sessionId,
-        subscribeSession: (listener) => ctx.betterSidebar.subscribeState(listener),
-        getStudio: (sessionId) => commandStudioFor(sessionId),
-        onError: (error) => {
-          console.warn("[dsh-bioviewer] the agent-command poll failed", error);
-        },
-      }),
-    "dsh-bioviewer: agent commands",
   );
 }
 
