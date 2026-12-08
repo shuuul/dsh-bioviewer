@@ -94,11 +94,16 @@ let structureTabSeq = 0;
  */
 function injectStyles(): () => void {
   if (typeof document === "undefined") return () => {};
-  if (document.getElementById(STYLE_ELEMENT_ID) !== null) return () => {};
+  const css = `${studioStyles}\n${noticeStyles}`;
+  const existing = document.getElementById(STYLE_ELEMENT_ID);
+  if (existing !== null) {
+    existing.textContent = css;
+    return () => {};
+  }
   const element = document.createElement("style");
   element.id = STYLE_ELEMENT_ID;
   element.dataset["dshBioviewer"] = "";
-  element.textContent = `${studioStyles}\n${noticeStyles}`;
+  element.textContent = css;
   document.head.append(element);
   return () => {
     element.remove();
@@ -433,11 +438,7 @@ function registerBioFileAction(ctx: Context): () => void {
 /** Register the viewers, the compressed-file sniffer, the workspace and the action. */
 function registerAll(ctx: Context): void {
   ctx.effect(
-    () =>
-      guarded("the stylesheet", () => {
-        injectStyles();
-        return () => {};
-      }),
+    () => guarded("the stylesheet", () => injectStyles()),
     "dsh-bioviewer: viewer styles",
   );
 
