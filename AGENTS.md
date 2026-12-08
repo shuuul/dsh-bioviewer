@@ -30,6 +30,7 @@ Mol\*.
 | `bun run verify:fast` | specs → lint → typecheck → build → test. **The gate**: `.husky/pre-push` and CI both run exactly this |
 | `bun run screenshots` | Rebuild App Store-style product shots into `docs/screenshots/` (needs local Chrome + ffmpeg) |
 | `bun run sync:molstudio-assets` | Regenerate `src/client/generated/molstudio-assets.ts` (four embedded wasm modules + five workers) from the installed `@molstudio/core`; the gate fails if it is stale |
+| `bun run sync:mark` | Regenerate `src/client/generated/mark.ts` (the tab mark as a data URL) from `resources/img/icon-tab.svg`; `tests/mark.test.ts` fails if it is stale |
 | `bun run build --no-minify` | Unminified bundle, for reading the emitted code |
 
 Hooks: `pre-commit` runs `oxlint` on staged files (seconds, no tests);
@@ -485,7 +486,7 @@ release-please. `lib/` is gitignored; `prepublishOnly` builds it before
 3. Tag and push: `git tag vX.Y.Z && git push origin main --tags`.
 4. `npm publish` (the `files` list already ships `lib`, `src`, `cordis.patch.yml`,
    `resources/img/icon.png`, `locale/*.json`, `README.md`, `README_EN.md` and `LICENSE`).
-   Storefront shots in `docs/screenshots/` and `screenshots.json` are GitHub-only; they are not in the npm tarball. The 1024×1024 PNG is the same DNA-and-protein mark as BioViewer for VS Code. The 16 px tab glyph stays the stroke atom so it remains readable in the sidebar.
+   Storefront shots in `docs/screenshots/` and `screenshots.json` are GitHub-only; they are not in the npm tarball. The 1024×1024 PNG is the same DNA-and-protein mark as BioViewer for VS Code and is what Plugin Manager draws; the sidebar draws a different asset on purpose — `resources/img/icon-tab.svg`, the MolStudio mark (a blue organic form with an orange core) from the MIT-licensed molstudio repository. The illustration survives at card size but turns into a speck at the 16–24 px a tab draws, while the geometric mark is built for that slot; both are the same product family, so keep them side by side rather than replacing one with the other.
 5. Consumers install with `dsh plugin --profile <name> add dsh-bioviewer@X.Y.Z`.
 
 Two constraints to preserve if automation is ever added: release workflows must

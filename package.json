@@ -68,7 +68,8 @@
     "screenshots": "bun run scripts/screenshots/capture.ts",
     "prepare": "husky",
     "prepublishOnly": "bun run build",
-    "sync:molstudio-assets": "bun run scripts/sync-molstudio-assets.ts"
+    "sync:molstudio-assets": "bun run scripts/sync-molstudio-assets.ts",
+    "sync:mark": "bun run scripts/sync-mark.ts"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",

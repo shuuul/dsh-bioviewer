@@ -37,7 +37,7 @@ import { BioBrowser } from "./browser";
 import { parseCmmMarkerSets } from "./cmm";
 import { formatLabel, t } from "./copy";
 import { BioFileView, StructureTabView } from "./file-view";
-import { BioViewerIcon } from "./icons";
+import { BioViewerMarkIcon } from "./icons";
 import { activeLocale } from "./locale";
 import type { BioViewerPayload, MarkersPayload, ViewerPayload } from "./payload";
 
@@ -196,7 +196,7 @@ function registerAll(ctx: Context): void {
         ctx.betterSidebar.registerFileViewer({
           id: `${ID_PREFIX}:${format.id}`,
           title: () => formatLabel(activeLocale(), format.id, format.label),
-          icon: (size: number) => createElement(BioViewerIcon, { size }),
+          icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
           exts: format.exts,
           fetchStrategy: "custom",
           load: (path, scope, signal) =>
@@ -225,7 +225,7 @@ function registerAll(ctx: Context): void {
       ctx.betterSidebar.registerFileViewer({
         id: GZIP_VIEWER_ID,
         title: () => t(activeLocale(), "tab.gzip"),
-        icon: (size: number) => createElement(BioViewerIcon, { size }),
+        icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
         exts: [],
         priority: GZIP_VIEWER_PRIORITY,
         fetchStrategy: "custom",
@@ -256,7 +256,7 @@ function registerAll(ctx: Context): void {
         id: TAB_ID,
         title: () => t(activeLocale(), "tab.browser"),
         description: () => t(activeLocale(), "tab.browserDescription"),
-        icon: (size: number) => createElement(BioViewerIcon, { size }),
+        icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
         order: 45,
         single: true,
         component: ({ ctx: tabCtx, scope, visible }): ReactNode =>
@@ -274,7 +274,7 @@ function registerAll(ctx: Context): void {
       ctx.betterSidebar.registerTab({
         id: STRUCTURE_TAB_ID,
         title: () => t(activeLocale(), "tab.structure"),
-        icon: (size: number) => createElement(BioViewerIcon, { size }),
+        icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
         hidden: true,
         createTab: () => {
           structureTabSeq += 1;

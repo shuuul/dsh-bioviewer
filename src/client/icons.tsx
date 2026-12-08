@@ -6,6 +6,7 @@
  * paint and skins work without per-theme assets.
  */
 import type { ReactElement, ReactNode } from "react";
+import { MARK_DATA_URL } from "./generated/mark";
 
 export interface IconProps {
   /** Width and height in px. Defaults to 16. */
@@ -43,16 +44,26 @@ function SvgIcon({ size = 16, className, title, children }: IconProps & { childr
   );
 }
 
-/** The plugin's mark: a ringed atom with three bonds. */
-export function BioViewerIcon(props: IconProps): ReactElement {
+/**
+ * The plugin's own mark, for tab and launcher slots.
+ *
+ * DSH draws those slots with the asset the manifest declares, so the sidebar
+ * shows the same artwork as the plugin row instead of a generic atom. The
+ * artwork is raster (a tab draws it at 16-24 px, a card a little larger), so it
+ * is embedded as a data URL rather than drawn from `currentColor`: the palette
+ * is the brand, not the host's foreground, and it must survive both themes.
+ */
+export function BioViewerMarkIcon({ size = 16, className, title }: IconProps): ReactElement {
   return (
-    <SvgIcon {...props}>
-      <circle cx="12" cy="12" r="3.4" />
-      <path d="M12 8.6V4.8M9.1 13.7 5.7 15.9M14.9 13.7l3.4 2.2" />
-      <circle cx="12" cy="3.5" r="1.3" />
-      <circle cx="4.7" cy="16.9" r="1.3" />
-      <circle cx="19.3" cy="16.9" r="1.3" />
-    </SvgIcon>
+    <img
+      src={MARK_DATA_URL}
+      width={size}
+      height={size}
+      className={className}
+      alt={title ?? ""}
+      aria-hidden={title === undefined ? true : undefined}
+      draggable={false}
+    />
   );
 }
 
