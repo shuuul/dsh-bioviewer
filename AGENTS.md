@@ -29,7 +29,7 @@ Mol\*.
 | `bun run check:specs` | Validate tracked spec structure, lifecycle, IDs and index |
 | `bun run verify:fast` | specs → lint → typecheck → build → test. **The gate**: `.husky/pre-push` and CI both run exactly this |
 | `bun run screenshots` | Rebuild App Store-style product shots into `docs/screenshots/` (needs local Chrome + ffmpeg) |
-| `bun run sync:molstudio-assets` | Regenerate `src/client/generated/molstudio-assets.ts` (embedded wasm + worker) from the installed `@molstudio/core`; the gate fails if it is stale |
+| `bun run sync:molstudio-assets` | Regenerate `src/client/generated/molstudio-assets.ts` (four embedded wasm modules + five workers) from the installed `@molstudio/core`; the gate fails if it is stale |
 | `bun run build --no-minify` | Unminified bundle, for reading the emitted code |
 
 Hooks: `pre-commit` runs `oxlint` on staged files (seconds, no tests);
@@ -114,10 +114,10 @@ end at `BioViewer`.
 | `src/client/cmm.ts` | Pure, DOM-free `.cmm` parser producing `@molstudio/core`'s `MarkerSet[]`. |
 | `src/client/file-view.tsx` | The viewer's leaf components (`BioFileView`, `StructureTabView`, `BioNotice`). Every payload carries a `kind`, so there is one render path. |
 | `src/client/theme.ts` | DSH colour-scheme detection (mirrors the host's own logic). |
-| `src/client/surface-engine.ts` | The 0.1.6+ wasm surface-engine wiring: `<Studio studioOptions>` gets an embedded data-URL wasm plus a blob-URL worker, with the packaged defaults left dead. |
-| `src/client/generated/molstudio-assets.ts` | Generated wasm bytes, worker source and their digests. Regenerate with `bun run sync:molstudio-assets`; never edit by hand. |
+| `src/client/engines.ts` | The four wasm-engine wiring: `<Studio studioOptions>` gets an embedded data-URL wasm plus blob-URL workers for surface, metrics, trajectory and vesper, with the packaged defaults left dead. |
+| `src/client/generated/molstudio-assets.ts` | Generated wasm bytes, worker sources and their digests (2.8 MB). Regenerate with `bun run sync:molstudio-assets`; never edit by hand. |
 | `scripts/build.ts` | The build. Produces both halves, the `__ModuleLoader__` wrapper, and defines an inert `import.meta.url` so no builder path lands in the bundle. |
-| `scripts/sync-molstudio-assets.ts` | Regenerates the embedded MolStudio wasm/worker assets from `node_modules`; `tests/wasm-asset.test.ts` enforces the copies. |
+| `scripts/sync-molstudio-assets.ts` | Regenerates the embedded MolStudio engine assets from `node_modules` (4 wasm modules, 5 workers); `tests/wasm-asset.test.ts` enforces the copies. |
 
 ## Host contracts you must not break
 
@@ -132,8 +132,11 @@ These were read out of the installed `dsh-better-sidebar` and
    double-fetch and lose both.
 
 2. **Viewer `exts` are matched against the LAST dot segment.** `extOf()` in
-   `dsh-better-sidebar/src/client/paths.ts` returns `path.slice(lastIndexOf('.') + 1)`,
-   so `1abc.pdb.gz` has extension **`gz`**, not `pdb.gz`. Consequences:
+   `dsh-better-sidebar/src/client/paths.ts:105` returns
+   `path.slice(lastIndexOf('.') + 1).toLowerCase()`, and 0.33 adds a guard that
+   returns `''` when the slice still contains a separator (a dot in a *directory*
+   name is not an extension — `/data/dir.name/file` used to yield `"name/file"`).
+   `1abc.pdb.gz` therefore has extension **`gz`**, not `pdb.gz`. Consequences:
    - never put a compound `"pdb.gz"` in a descriptor's `exts` — it can never match;
    - never put `"gz"` in a per-format `exts` — pass one would claim *every* `.gz`
      file in the workspace;
@@ -194,11 +197,17 @@ These were read out of the installed `dsh-better-sidebar` and
    load sees the committed objects; the queue still yields before reading —
    harmless on 0.1.5 and required on the 0.1.4 build, where snapshots were batched
    on a timer and a resolved loader alone did not guarantee its objects were in
-   the snapshot. **0.1.9** narrows what a snapshot can contain: a volume or
-   marker set whose cell is still pending is omitted until it resolves, and a
-   failed `loadStructure`/`loadVolume` now discards its partial node and
-   rejects instead of leaving a data cell behind. Both changes lean the same way
-   for the queue: removal only ever reads committed objects.
+   the snapshot. **0.3.5** keeps that shape while adding disposal semantics: a
+   volume or marker set whose cell is still pending is still omitted until it
+   resolves (0.3 implements it as a `null` return from `describeVolume` /
+   `describeMarkers` that `buildObjects` filters out), a failed
+   `loadStructure`/`loadVolume` still discards its partial node and rejects, and
+   `dispose()` now aborts every in-flight network fetch and rejects later or
+   mid-flight loads with `"MolStudio has been disposed."` That last one is why
+   `bio_add` into a tab that is closing reports an error instead of silently
+   succeeding; the existing `reportError` path is the right surface for it.
+   All of these lean the same way for the queue: removal only ever reads
+   committed objects.
    Database-tab payload identities must stay stable across theme/parent renders:
    `BioViewer` intentionally uses a new payload identity as the file-reload signal.
 
@@ -238,51 +247,86 @@ These were read out of the installed `dsh-better-sidebar` and
     this file wrongly concluded made `.cmm` unrenderable. MolStudio builds the
     shape node itself: `MolStudio.loadMarkers(set)` adds a set as one object, and
     `setMarkerColor` / `setMarkerSize` drive its display. **This API does not
-    exist in 0.1.3** — markers need ≥ 0.1.4 and the repo pins `^0.1.9` (the wasm
+    exist in 0.1.3** — markers need ≥ 0.1.4 and the repo pins `^0.3.5` (the wasm
     wiring below needs 0.1.6+); lowering the pin silently turns every marker model
-    back into an error and disables the wasm engine. `src/client/cmm.ts` therefore
+    back into an error and disables the wasm engines. `src/client/cmm.ts` therefore
     only has to produce `MarkerSet[]`; `loadIntoStudio` hands each set to
     `loadMarkers`, and markers render *beside* other objects, which is the point
-    (prompt points over a density map). 0.1.9 `structuredClone`s the set, so a
-    caller that mutates a set after loading can no longer corrupt state.
+    (prompt points over a density map). 0.3.5 `structuredClone`s the set, so a
+    caller that mutates a set after loading can no longer corrupt state, but it
+    **validates before cloning** (`validateMarkerSet`): a blank label, an empty
+    marker list, a non-finite position, a non-positive radius or a colour that is
+    not `#rrggbb` now rejects instead of drawing. `cmm.ts` already guarantees all
+    of those (it rejects an empty `marker_set` itself, defaults link radius 0.2,
+    clamps colours to `#rrggbb`), so the parser stays the only place that needs
+    to know the rule.
 
-13. **The wasm surface engine is embedded, never routed.** `@molstudio/core` 0.1.6+
-    builds its 55 KB `molstudio-wasm-engine.wasm` and its worker from
-    `import.meta.url` (`dist/compute/wasm-core.js`, `dist/compute/worker-engine.js`'s
-    `createDefaultWorker`). Our client half is one classic script (`import.meta` is
-    not a module) and the shell serves no sibling asset, while Bun *rewrites*
-    `import.meta.url` to the build machine's absolute `file://` path — so both
-    packaged defaults point at nothing and the engine silently falls back to
-    Mol*'s parsed isosurface (no error anywhere). `scripts/sync-molstudio-assets.ts`
-    therefore generates `src/client/generated/molstudio-assets.ts` (wasm base64,
-    worker IIFE, digests), `src/client/surface-engine.ts` turns them into a data
-    URL plus a blob-URL `makeWorker`, and `src/client/studio.tsx` passes
-    `studioOptions={STUDIO_OPTIONS}`. `tests/wasm-asset.test.ts` fails when the
-    installed package moves without a re-sync, so a MolStudio bump is
-    `bun install` + `bun run sync:molstudio-assets`. `StudioProps.studioOptions`
-    and `MolStudioOptions.surfaceEngine` do not exist before 0.1.6, so the pin is
-    `^0.1.9` — lowering it is a type error (and forcing it disables the engine).
-    **0.1.9 keeps every default and hook the same** (both asset URLs still resolve
-    from `import.meta.url`, `SurfaceEngineAssets` is unchanged) while hardening
-    the edges: failed loads reject and discard their partial node instead of
-    silently adding nothing, a worker `onmessageerror` settles pending requests
-    and disposes the engine, and `onmessage` throws on unknown request kinds.
-    Periodic solids
-    match Mol* `useGpu` and stay lazy (no worker on open). Oversized grids
-    downsample in-process (`ds_from_staging`); the worker still speaks
-    `downsample`/`downsampled` so a stale embedded worker is caught. Keep the
-    worker tier enabled: `preferMainThread` removes it.
+13. **Every wasm engine is embedded, never routed.** `@molstudio/core` 0.3.5
+    ships four engines, and each builds its wasm module **and** its worker from
+    `import.meta.url`:
+    - **surface** — `molstudio-wasm-engine.wasm` (674,683 B): marching-cubes
+      isosurfaces for volumes, plus the US-align kernels structure superposition
+      uses. Sources: `dist/compute/wasm-core.js`, `dist/compute/worker-engine.js`.
+    - **metrics** — `molstudio-metrics.wasm` (673,047 B): Q-score, map-model CC,
+      DockQ, half-map FSC, prediction metrics.
+    - **trajectory** — `molstudio-trajectory.wasm` (217,080 B): MD coordinate
+      decoding.
+    - **vesper** — `molstudio-vesper.wasm` (553,489 B): flash fitting, with a
+      *second* worker for its CPU pool (`vesper-cpu-worker.js`).
+
+    Our client half is one classic script (`import.meta` is not a module) and the
+    shell serves no sibling asset, while Bun *rewrites* `import.meta.url` to the
+    build machine's absolute `file://` path — so every packaged default points at
+    nothing and the feature that needed the engine fails with no visible error
+    (the surface engine silently falls back to Mol*'s parsed isosurface).
+    `scripts/sync-molstudio-assets.ts` therefore generates
+    `src/client/generated/molstudio-assets.ts` (wasm base64, worker IIFEs,
+    digests), `src/client/engines.ts` turns them into data URLs plus blob-URL
+    `makeWorker`/`makeCpuWorker` callbacks, and `src/client/studio.tsx` passes
+    `studioOptions={STUDIO_OPTIONS}`.
+
+    **All four are wired, not just the surface one.** `<Studio>` 0.3 exposes the
+    analysis engines from its toolbar and enables the controls from the scene
+    alone — one structure enables Metrics, one structure *plus one volume*
+    enables Fit map, which is exactly what `bio_add` stacks — so an unwired
+    engine is an enabled button that always fails. Contract 12's marker argument
+    applies verbatim.
+
+    `tests/wasm-asset.test.ts` fails when the installed package moves without a
+    re-sync (version, wasm bytes, wasm sha256, upstream worker and module
+    digests), instantiates all four modules and asserts a few ABI exports each,
+    and compiles every worker as a classic script. `tests/build.test.ts`'s C4
+    block then proves the built bundle carries each base64 exactly once and no
+    `file:///` or builder path. A MolStudio bump is `bun install` +
+    `bun run sync:molstudio-assets`.
+
+    Two things to keep when touching the sync script:
+    - **Rewrite `import.meta.url` inside every bundled worker.** Bun folds it
+      away for surface/metrics/trajectory but not for vesper, and a classic
+      worker that still contains `import.meta` fails to parse, so the script
+      replaces it with the same inert URL `scripts/build.ts` defines and then
+      compiles the result with `new Function`.
+    - **Keep `MOLSTUDIO_ENGINES` explicitly typed.** It holds 2.8 MB of base64;
+      an inferred literal makes `tsc` refuse to emit the declarations (TS7056).
+
+    `preferMainThread` stays unset so the worker tier is tried first: mesh
+    building then does not block the shell's UI thread, and every factory throws
+    when the platform has no `Worker`/`Blob` so the engines fall back to
+    wasm-in-page instead. Periodic solids match Mol* `useGpu` and stay lazy (no
+    worker on open). Oversized grids downsample in-process (`ds_from_staging`);
+    the worker still speaks `downsample`/`downsampled` so a stale embedded worker
+    is caught.
 
 ## DSH version coupling
 
-The repo targets **DSH 0.2.2-rc.1**, the runtime inside the desktop app:
-`@deepseek-ai/*` devDependencies are `^0.2.2-rc.1`, the
-`@deepseek-ai/dsh-tools` **peer** floor is `^0.2.2-rc.1`, the
+The repo targets **DSH 0.2.2-rc.5**, the runtime inside the desktop app:
+`@deepseek-ai/*` devDependencies are `^0.2.2-rc.5`, the
+`@deepseek-ai/dsh-tools` **peer** floor is `^0.2.2-rc.5`, the
 `@deepseek-ai/cordis` peer is `^4.1.0` (the host's own cordis), and `engines.node`
 is `>=24.9` (the host's own minimum). The optional `dsh-better-sidebar` peer spans
-every version the code supports (`>=0.28.0 <0.31.0`, tested against 0.30.1).
-The bump surfaced two resolution traps, one stricter host registration and one
-non-change worth pinning:
+every version the code supports (`>=0.30.0 <0.34.0`, tested against **0.33.0**).
+The rc.1 → rc.5 hops and the 0.30.1 → 0.33.0 sidebar hop surfaced two resolution
+traps, one stricter host registration and two shell facts worth pinning:
 
 - **A pre-release does not satisfy a plain caret range of an older series.**
   `^0.2.1-rc.1` does *not* admit `0.2.2-rc.1`: npm only lets a pre-release match a
@@ -291,6 +335,8 @@ non-change worth pinning:
   source-compatible — otherwise a package manager that enforces peers rejects the
   plugin on the very host the repo tests against. `tests/contract.test.ts` pins
   this: every declared peer range must admit the version CI actually installs.
+  Within one series the rule is friendlier: `^0.2.2-rc.5` admits `0.2.2` when it
+  ships, and the sidebar's `^0.2.2-rc.2` peers admit rc.5.
 - **One `cordis` copy is what the typecheck needs.** `dsh-better-sidebar` 0.28.2
   declared its DSH peers as `^0.2.1-rc.1`, which excludes the 0.2.2 pre-releases,
   so bun nested a full 0.2.1 closure — its own `@deepseek-ai/cordis` included —
@@ -299,8 +345,8 @@ non-change worth pinning:
   merged into that nested copy while `src/client/index.tsx` imported the hoisted
   one, so the augmentation silently disappeared and `tsc` reported `Property
   'betterSidebar' does not exist on type 'Context'` (a temporary `tsconfig.json`
-  `paths` remap papered over it). **0.30.1 declares `^0.2.2-rc.1` peers**, the
-  nesting is gone, and the remap was removed with the bump. If a future pin
+  `paths` remap papered over it). 0.30.1 fixed that, and **0.33.0 keeps it fixed**
+  (peers `^0.2.2-rc.2`, which admit rc.5; the remap is gone). If a future pin
   reintroduces a closure that excludes the host's version, check
   `node_modules/dsh-better-sidebar/node_modules/@deepseek-ai/` before reaching for
   `paths`; the honest fix is a sidebar release whose ranges admit the host.
@@ -312,24 +358,37 @@ non-change worth pinning:
   ctx cannot observe that throw, so `tests/host-tool.test.ts` validates the
   captured definitions with the installed `assertSupportedJsonSchema`, and a real
   host run remains the gate after touching `src/host/tool.ts`.
-- **The client shell contract did not move.** The 0.2.2 shell still installs
+- **The client shell contract did not move.** The 0.2.2-rc.5 shell still installs
   factories via `window.__ModuleLoader__.load({ id, factory })` and still ships
-  React 18.3.1. Its seed table now has **11** module-table entries — the four React
-  specifiers our bundle keeps external (`react`, `react-dom`, `react-dom/client`,
-  `react/jsx-runtime`) plus `@deepseek-ai/cordis`, `zod`,
+  React 18.3.1. Its seed table still has **11** module-table entries — the four
+  React specifiers our bundle keeps external (`react`, `react-dom`,
+  `react-dom/client`, `react/jsx-runtime`) plus `@deepseek-ai/cordis`, `zod`,
   `@tanstack/react-virtual`, `@deepseek-ai/dsh-client-store`,
   `@deepseek-ai/dsh-client-ui-slots`, `@deepseek-ai/dsh-client-ui-primitives` and
   `@deepseek-ai/dsh-client-ui-dockkit` (the `YZ()` table in
   `@deepseek-ai/dsh-web-frontend/dist/assets/index-*.js`). Our external list does
-  not change; the extra seeds are what keep `dsh-better-sidebar` 0.30.1 loadable —
-  it requires `@deepseek-ai/dsh-client-ui-primitives`, which is a seed word but not
-  a boot row. The manifest schema is still `manifestVersion: 1` with
+  not change; the extra seeds are what keep `dsh-better-sidebar` loadable — it
+  requires `@deepseek-ai/dsh-client-ui-primitives`, which is a seed word but not a
+  boot row. The manifest schema is still `manifestVersion: 1` with
   `dsh.client.platform: "web"`; 0.2.2 only adds optional fields. No client code
-  change was needed for the bump.
+  change was needed for the host bump.
+- **The sidebar's viewer registry grew, and its matcher was renamed.** 0.33.0's
+  `builtinViewers` is now `markdown`, `html`, **`jsonl`**, **`media`**, `code`
+  (`tests/registration.test.ts` and `tests/contract.test.ts` reserve all five; a
+  test that still expected three would fail). Its `matchFileViewer` still derives
+  the extension from the **last** dot segment, but esbuild now renames that helper
+  to `extOf$1` because a second, unrelated `extOf` lives in the media-preview
+  code, so a harness that binds a hardcoded `extOf` gets
+  `ReferenceError: extOf$1 is not defined`. `tests/registration.test.ts` reads the
+  helper's name out of the shipped function and binds whatever it finds — keep it
+  that way. `HOST_OWNED_EXTS` and every used method
+  (`registerFileViewer`, `registerTab`, `getSnapshot`, `subscribeState`,
+  `hostRouteUrl`, `openFile`, `openTab`) are unchanged; 0.33 only adds file/tab
+  actions, `multiple` native tabs and `EditorToolbarControls.search`.
 
 ## Verifying on a real host
 
-The host must be **0.2.2-rc.1 or newer** (`dsh --version`). Unit tests with a fake
+The host must be **0.2.2-rc.5 or newer** (`dsh --version`). Unit tests with a fake
 ctx cannot see ordering, activation or HTTP behaviour.
 The cheap end-to-end check uses a **throwaway** `DSH_HOME` so the user's
 `~/.dsh` is never touched:
@@ -337,7 +396,7 @@ The cheap end-to-end check uses a **throwaway** `DSH_HOME` so the user's
 ```sh
 export DSH_HOME=/tmp/dsh-verify && mkdir -p "$DSH_HOME"
 dsh plugin --profile web add "link:$PWD"        # auto-appends from dsh.bundle.patch
-dsh plugin --profile web add dsh-better-sidebar@0.30.1
+dsh plugin --profile web add dsh-better-sidebar@0.33.0
 dsh --profile web --dump-config | grep -A2 dsh-bioviewer   # row composed?
 dsh --profile web --no-open --port 59391        # background job; read the token URL
 ```
@@ -347,7 +406,7 @@ Then, with the token exchanged for a cookie:
 | Probe | Expected |
 | --- | --- |
 | `GET /` | 200; `window.__DSH_BOOT__` contains a `dsh-bioviewer` row |
-| `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, ~3.3 MB |
+| `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, ~6.8 MB |
 | `GET /bioviewer/open?sessionId=x` (no cookie) | **403 with our JSON body** — a bare 404 means the route never registered |
 | `GET /bioviewer/open?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"request":null}}` |
 | `GET /bioviewer/open` (no sessionId) | `400` `bad-request` |
@@ -403,12 +462,14 @@ this one exists only to exercise the host half and is torn down immediately.
   answer only ever settles through the abort signal it is handed, so dropping it
   hangs the loop forever and the test never finishes. Every loop test also carries
   a hard 5 s timeout for the same reason.
-- `tests/wasm-asset.test.ts` pins the embedded wasm/worker copies to the
-  installed `@molstudio/core` (version, byte length, sha256, worker input hashes),
-  instantiates the module's marching-cubes ABI, and checks the worker source is a
-  classic script that speaks the protocol. `tests/build.test.ts`'s C4 block then
-  proves the built bundle carries exactly one wasm data URL and no `file:///` or
-  builder path. After a MolStudio bump: `bun run sync:molstudio-assets`.
+- `tests/wasm-asset.test.ts` pins the embedded engine copies to the installed
+  `@molstudio/core` (version, byte length, sha256, upstream worker and module
+  digests for all five workers), instantiates all four modules and asserts a few
+  ABI exports each, checks every worker source compiles as a classic script and
+  contains no `import.meta`, and proves each factory throws without
+  `Worker`/`Blob`. `tests/build.test.ts`'s C4 block then proves the built bundle
+  carries each base64 exactly once and no `file:///` or builder path. After a
+  MolStudio bump: `bun run sync:molstudio-assets`.
 - `tests/host-registry.test.ts` covers the queue semantics, including the race
   where a waiter's timeout already fired but its `finally` has not run yet — the
   request must be **queued**, not handed to that dead waiter (`delivered: true`

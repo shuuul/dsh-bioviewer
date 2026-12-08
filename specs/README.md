@@ -7,7 +7,6 @@ explicit acceptance evidence, or a handoff. Specs record execution, not permanen
 
 | Spec | Status | Outcome |
 | --- | --- | --- |
-
 ## Archived specs
 
 | Spec | Completed | Outcome |
@@ -21,6 +20,7 @@ explicit acceptance evidence, or a handoff. Specs record execution, not permanen
 | [007 — Upstream bump: MolStudio 0.1.7 pipeline and downsample work](archive/007-molstudio-017-wasm-pipeline.md) | 2026-11-09 | 0.1.7 wiring is real; open time on periodic maps does not beat 0.1.5. Keep wiring; 0.1.8 is the fix. |
 | [008 — Upstream bump: MolStudio 0.1.8 GPU path](archive/008-molstudio-018-gpu-path.md) | 2026-11-09 | 0.1.8 bump; hardware GPU 0.1.5 vs shipped; 300³ solid open at parity, iso-drag ~17 ms |
 | [009 — Upstream bump: MolStudio 0.1.9](archive/009-molstudio-019-upgrade.md) | 2026-11-10 | 0.1.9 bump; assets re-synced (55,105 B); two consumer fixes: stuck `opening` mark on dispatch failure, error card + remount retry on failed studio creation. |
+| [010 — Upstream bump: MolStudio 0.3.5, sidebar 0.33.0, DSH 0.2.2-rc.5](archive/010-dsh-022-rc5-molstudio-035.md) | 2026-12-08 | Bump the three upstreams; embed and wire all four MolStudio wasm engines (client 6.8 MiB). |
 
 ## Lifecycle and ownership
 

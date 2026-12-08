@@ -9,15 +9,25 @@
 ## 功能
 
 - PDB / mmCIF / Binary CIF、MRC 密度图、小分子，以及 Chimera `.cmm` 标记（可与密度图叠图）
+- 工具栏里的 **Metrics**（Q-score / map-model CC / DockQ / 半图 FSC / pLDDT）、**Align**（结构叠合，含 TM-align 与 US-align）与 **Fit map**（VESPER 拟合）都由内嵌 wasm 驱动
 - 所有格式支持 `.gz`；「BioViewer」tab 浏览工作区；跟随 DSH 明暗主题与界面语言
 - 文件被改写时**替换**重载，不叠加
 - 模型可用 `bio_open` 打开文件或数据库条目（`pdb:1cbs`、`alphafold:P00533`、`emdb:EMD-1234`）
 
 ## 密度图加速（Wasm）
 
-从 [`@molstudio/core`](https://www.npmjs.com/package/@molstudio/core) 0.1.6 起，密度图的等值面改由 MolStudio 自带的 WebAssembly marching-cubes 内核重建。插件把这份 ~55 KB 的 `molstudio-wasm-engine.wasm` 和它的 worker 一起以 base64 内嵌进 `lib/client.js`，随插件分发：不新增资源路由，不依赖 `node_modules`、CDN 或构建机路径，离线可用。运行时先试 worker 里的引擎（不占界面线程），没有 worker 就用主线程里的同一份 wasm，两者都不可用才回落到 Mol\* 自己的等值面。资产由 `bun run sync:molstudio-assets` 从已安装的 `@molstudio/core` 重新生成。
+`@molstudio/core` 的四个 WebAssembly 内核全部由插件以 base64 内嵌进 `lib/client.js`，随插件分发：不新增资源路由，不依赖 `node_modules`、CDN 或构建机路径，离线可用。
 
-同样的网格、同样的等值面、同样的三角形数，直接对比两套 marching cubes（Chrome 157 / V8，单线程，真实 EMDB 数据）：
+| 内核 | 体积 | 作用 |
+| --- | --- | --- |
+| surface | 674,683 B | 密度图等值面（marching cubes）；0.3 起同一模块还带结构叠合用的 US-align |
+| metrics | 673,047 B | Q-score、map-model CC、DockQ、半图 FSC、pLDDT 等验证指标 |
+| trajectory | 217,080 B | MD 轨迹坐标解码 |
+| vesper | 553,489 B | 把结构或密度图快速拟合进密度图（Fit map），另有一个 CPU 兜底 worker |
+
+运行时先试 worker 里的引擎（不占界面线程），没有 worker 就用主线程里的同一份 wasm，两者都不可用才回落到 Mol\* 自己的等值面。资产由 `bun run sync:molstudio-assets` 从已安装的 `@molstudio/core` 重新生成，`tests/wasm-asset.test.ts` 会因版本或字节漂移失败。
+
+同样的网格、同样的等值面、同样的三角形数，直接对比两套 marching cubes（Chrome 157 / V8，单线程，真实 EMDB 数据，0.1.9 内核实测；0.3 的 surface 内核是它的超集）：
 
 | 重建的网格 | 三角形 | Mol\* JS 内核 | wasm 内核 | 倍数 |
 | --- | --- | --- | --- | --- |
@@ -32,7 +42,7 @@
 
 真机（ANGLE Metal，Apple M2 Pro）上：300³ 周期固体打开与 0.1.5 持平（~455–473 ms，无 worker，texture-mesh），等值面拖动约 17 ms；线框 iso 约 8 倍（~1 s → ~120 ms）；512³ 先降到 256³ 再走 GPU，打开 2.9 → 1.3 s，iso 约 230–280 倍（~4 s → ~14–17 ms）。先前用 SwiftShader 测得的打开时间不代表真机路径，已从产品说明中撤下。
 
-当前依赖为 **0.1.9**：损坏的密度图或空结构现在会直接报错（加载失败会拒绝并清掉半成品状态，面板给出错误和重试），EMDB 作者推荐阈值取不到时地图仍按解析阈值打开。
+当前依赖为 **0.3.5**。0.2 / 0.3 是功能版本：视口样式、镜头动画与预设视角、结构叠合、pLDDT 图例、序列配色、表面叠加、PAE、MD 轨迹、验证指标、VESPER 拟合、recipe 与 `<StudioWorkspace>` 都已进 `<Studio>`，上面四个内核就是它们的底座。容错没有放松：损坏的密度图或空结构会直接报错（失败时拒绝并清掉半成品状态，面板给出错误和重试），EMDB 作者推荐阈值取不到时地图仍按解析阈值打开；标记集在克隆前先校验，关闭标签会中止在途请求，并把之后的加载拒绝为 `MolStudio has been disposed.`
 
 ## 截图
 
@@ -61,7 +71,7 @@
 
 ## 安装
 
-需要 **DSH 0.2.2-rc.1** 或更新版本（`cordis` 4.1.0、Node.js 24.9+）。
+需要 **DSH 0.2.2-rc.5** 或更新版本（`cordis` 4.1.0、Node.js 24.9+），以及 **dsh-better-sidebar 0.33.0** 或更新版本（插件声明 `>=0.30.0 <0.34.0`）。
 
 ```sh
 dsh plugin --profile web add dsh-bioviewer
