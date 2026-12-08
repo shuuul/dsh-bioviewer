@@ -1,7 +1,7 @@
 ---
 id: "011"
 title: "Agent analysis tools: measure and align on the live studio"
-status: Active
+status: Completed
 created: 2026-12-08
 updated: 2026-12-08
 coordinator: shuuul
@@ -167,4 +167,31 @@ Not in scope:
 
 ## Completion summary
 
-Filled when the workstreams close; this spec is Active.
+Done, verified live on 2026-12-08 in the desktop host (DSH 0.2.2-rc.5,
+`dsh-better-sidebar` 0.33.0, `@molstudio/core` 0.3.5).
+
+- `bio_measure` returns engine numbers, not placeholders: `geometry` on
+  `1crn.pdb` answered clashscore 42.81, Rama favoured 97.73 % (44 evaluated),
+  rotamer outliers 0 %, bond RMSZ 1.23, MolProbity 2.17, 10 worst clashes;
+  `qscore` on `1crn.pdb` + `0004_crop65.mrc` answered resolution 3 A, contour
+  0.2359, `hydrogenMode: heavy-atom`, q-score 0 — an honest zero, the shipped map
+  is not crambin's.
+- `bio_align`, the six metrics, the label resolution and every error code are
+  covered by `tests/agent-commands.test.ts` (57 tests) rather than by a live
+  call; the live call proves the round trip and the engine wiring, which is what
+  the fake studio cannot.
+- The failure paths were exercised live too: an unknown label answers
+  `unknown-label` and names the object that *is* loaded, and with the sidebar
+  closed the tool answers `no-client` inside the grace period instead of
+  hanging.
+- Two silent failures in the *transport* had to be fixed before the channel
+  worked at all, and both are now pinned: the poll loops cached the sidebar's
+  session id (`6862d60`), and every route was resolved against
+  `__DSH_TRANSPORT__.streamBaseUrl` instead of the page base (`ca3fd74`, which
+  is what the CORS error in the desktop shell was). `cc906dc` makes the
+  `no-client` message name the sessions that did poll, which is how the second
+  one was found.
+
+Gate: `bun run verify:fast` — 475 pass / 0 fail, lint 0 warnings, host
+24.4 KiB, client 6852.3 KiB. Commits `c2cfc1d` (implementation), `cc906dc`,
+`6862d60`, `ca3fd74` (the transport fixes it depends on).

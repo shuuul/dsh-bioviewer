@@ -1,7 +1,7 @@
 ---
 id: "012"
 title: "Native MolStudio tabs: one workspace surface in the sidebar"
-status: Active
+status: Completed
 created: 2026-12-08
 updated: 2026-12-08
 coordinator: shuuul
@@ -41,17 +41,19 @@ ask.
 
 ## Goal and success criteria
 
-- [ ] One sidebar tab type, "BioViewer", whose body is a `StudioWorkspace`: the
+- [x] One sidebar tab type, "BioViewer", whose body is a `StudioWorkspace`: the
       MolStudio tab bar is the multi-tab surface, not DSH's.
-- [ ] `bio_open` adds a **workspace tab** (opening the BioViewer sidebar tab
+- [x] `bio_open` adds a **workspace tab** (opening the BioViewer sidebar tab
       first when it is not mounted) and returns the workspace tab id; `bio_add`
       stacks into the **active** workspace tab.
-- [ ] File-tree clicks keep their current per-file sidebar tabs, so
+- [x] File-tree clicks keep their current per-file sidebar tabs, so
       better-sidebar's reload-after-write contract (AGENTS contract 1) survives;
       a file action "Open in BioViewer" pushes a file into the workspace instead.
-- [ ] Closing the sidebar tab disposes the workspace and every studio in it; a
+- [x] Closing the sidebar tab disposes the workspace and every studio in it; a
       `bio_*` request that lands while the workspace is unloaded creates it.
-- [ ] `bun run verify:fast` passes and the live host shows two objects in two
+      (Disposal is covered by `tests/workspace.test.ts`; the recreate path by the
+      live run below plus `tests/agent-opens.test.ts`'s mount-wait test.)
+- [x] `bun run verify:fast` passes and the live host shows two objects in two
       workspace tabs with one sidebar tab.
 
 ## Scope and non-goals
@@ -233,4 +235,32 @@ Not in scope:
 
 ## Completion summary
 
-Filled when the workstreams close; this spec is Active.
+Done and verified live on 2026-12-08 in the desktop host.
+
+- One sidebar tab holds the workspace. `bio_open samples/1crn.pdb` delivered
+  into a single "BioViewer 工作" tab whose `StudioWorkspace` replaced the seeded
+  "标签 1" with one MolStudio tab named `1crn.pdb`; `bio_add
+  samples/0004_crop65.mrc` stacked the map into that same tab (objects panel:
+  structure + density), and `bio_measure qscore` then found both labels there.
+- A second `bio_open samples/ADP_ideal.sdf` added a **second MolStudio tab
+  beside the first** — still one sidebar tab, which is the whole point of the
+  spec. The per-file `1crn.pdb` tab from the file tree kept working next to it,
+  so contract 1 is intact.
+- `bio_measure geometry` / `qscore` returned real engine numbers out of the
+  workspace studios, which is the cross-check that the workspace registry (not
+  the per-file fallback) is what commands resolve against.
+- The browser tab was removed in the same change (`7062cf3`): it duplicated the
+  sidebar's own file tree and had no job left once the workspace existed.
+
+Not verified by hand: the "close the sidebar tab, then `bio_open` recreates it"
+step — the tab strip close button could not be hit reliably through the
+automation driver in this session. The recreate path is unit-tested
+(`agent-opens.test.ts`: a request that lands before `registerWorkspace` waits,
+then opens the tab and adds), and `workspace.test.ts` pins disposal on unmount;
+the live half of that item is the mount-wait, which the delivered opens above
+already exercised.
+
+Gate: `bun run verify:fast` — 475 pass / 0 fail, lint 0 warnings, host
+24.4 KiB, client 6852.3 KiB. Commits `9aab5a5` (implementation), `7062cf3`
+(browser tab removed), `91f8728` / `0e74a13` (registration order and guards,
+found while chasing the live failure), `ca3fd74` (page-base transport).

@@ -7,8 +7,6 @@ explicit acceptance evidence, or a handoff. Specs record execution, not permanen
 
 | Spec | Status | Outcome |
 | --- | --- | --- |
-| [011 — Agent analysis tools: measure and align on the live studio](011-agent-analysis-tools.md) | Active | Give the model a request/response channel into the live studio and expose `bio_measure` / `bio_align`. |
-| [012 — Native MolStudio tabs: one workspace surface in the sidebar](012-native-molstudio-tabs.md) | Active | One sidebar tab hosting `StudioWorkspace`, so the MolStudio tab bar replaces DSH's multi-tabs for molecules. |
 ## Archived specs
 
 | Spec | Completed | Outcome |
@@ -23,6 +21,8 @@ explicit acceptance evidence, or a handoff. Specs record execution, not permanen
 | [008 — Upstream bump: MolStudio 0.1.8 GPU path](archive/008-molstudio-018-gpu-path.md) | 2026-11-09 | 0.1.8 bump; hardware GPU 0.1.5 vs shipped; 300³ solid open at parity, iso-drag ~17 ms |
 | [009 — Upstream bump: MolStudio 0.1.9](archive/009-molstudio-019-upgrade.md) | 2026-11-10 | 0.1.9 bump; assets re-synced (55,105 B); two consumer fixes: stuck `opening` mark on dispatch failure, error card + remount retry on failed studio creation. |
 | [010 — Upstream bump: MolStudio 0.3.5, sidebar 0.33.0, DSH 0.2.2-rc.5](archive/010-dsh-022-rc5-molstudio-035.md) | 2026-12-08 | Bump the three upstreams; embed and wire all four MolStudio wasm engines (client 6.8 MiB). |
+| [011 — Agent analysis tools: measure and align on the live studio](archive/011-agent-analysis-tools.md) | 2026-12-08 | `bio_measure` / `bio_align` round trip into the live studio; geometry and q-score returned live, and two silent transport bugs were pinned on the way. |
+| [012 — Native MolStudio tabs: one workspace surface in the sidebar](archive/012-native-molstudio-tabs.md) | 2026-12-08 | One sidebar tab hosting `StudioWorkspace`; two opens became two MolStudio tabs beside the seeded one, which was replaced. |
 
 ## Lifecycle and ownership
 
