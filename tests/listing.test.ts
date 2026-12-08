@@ -43,6 +43,9 @@ describe("marketplace listing artifacts", () => {
     expect(existsSync(join(root, "icon.svg"))).toBe(false);
     const bytes = readFileSync(join(root, "resources/img/icon.png"));
     expect(pngSize(bytes)).toEqual({ width: 1024, height: 1024 });
+    // Plugin Manager refuses an icon over 256 KiB and reports it as broken
+    // metadata, so the cap is part of the manifest, not a cosmetic budget.
+    expect(bytes.byteLength).toBeLessThanOrEqual(256 * 1024);
     const tile = readFileSync(join(root, "resources/img/icon-180.png"));
     expect(pngSize(tile)).toEqual({ width: 180, height: 180 });
   });
