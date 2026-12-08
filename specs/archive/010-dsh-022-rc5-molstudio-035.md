@@ -118,13 +118,33 @@ Not in scope:
 - `bun test`: 400 pass, 0 fail.
 - `bun run check:specs` and `bun test tests/specs.test.ts`: pass before and
   after archiving.
-- Not run: live `dsh --profile web` host run — no `dsh` CLI is on `PATH` in
-  this environment, and the workspace instructions forbid starting a
-  replacement server for the user's GUI. The host half (`src/index.ts`,
-  `src/host/*`) is untouched by this bump, so the `0.2.2-rc.5` host contract was
-  checked statically instead: the shell's seed table still has the same 11
-  entries, `__ModuleLoader__` is unchanged, React is still 18.3.1, and the
-  reader reads `GET /plugins/<id>/client.js` exactly as before.
+- Real host: run later through the CLI bundled in the desktop app
+  (`/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`,
+  which reports `0.2.2-rc.5`), on a throwaway `DSH_HOME` so the user's profile
+  was never booted. `dsh plugin --profile web add "link:$PWD"
+  dsh-better-sidebar@0.33.0`, `--dump-config` composed `- id: dsh-bioviewer /
+  name: dsh-bioviewer`, the boot payload contained the plugin, and the probes
+  matched the expected table exactly (see the addendum below). Before that, the
+  same contract had been checked statically: the shell's seed table still has
+  the same 11 entries, `__ModuleLoader__` is unchanged, React is still 18.3.1.
+
+### 2026-12-08 — real-host verification (addendum)
+
+Throwaway `DSH_HOME=/tmp/dsh-verify`, old-style profile, torn down afterwards;
+the user's own GUI and `~/.dsh` were not booted or modified by this run.
+
+| Probe | Result |
+| --- | --- |
+| `GET /` | 200; `__DSH_BOOT__` lists `dsh-bioviewer` (twice: row + bundle URL) |
+| `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, **6,982,061 B = 6,818.4 KiB** — the same artifact `bun run build` produced |
+| `GET /bioviewer/open?sessionId=x` (no cookie) | **403** `{"ok":false,"error":{"code":"forbidden"}}` — our body, so the route registered |
+| `GET /bioviewer/open` (cookie, no sessionId) | 400 `bad-request`, `"sessionId is required"` |
+| `GET /bioviewer/open?sessionId=verify-1` (cookie) | held **25.002 s**, then 200 `{"ok":true,"value":{"request":null}}` |
+
+Server log was a single banner line: no activation error, no missing-service
+warning, no plugin-load failure. This is the strongest evidence that the
+`0.2.2-rc.5` host half applies cleanly and that the 6.8 MiB bundle is what the
+loader actually serves.
 
 ## Documentation sync
 
