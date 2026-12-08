@@ -198,6 +198,39 @@ Not in scope:
   probe), then close WS-03 and this spec; spec 011's round-trip probe should ride
   the same restart.
 
+### 2026-12-08 — coordinator — live check after restart (WS-03)
+
+- Changed: the restarted host serves the new routes (`GET /bioviewer/command`,
+  `POST /bioviewer/result` → **403 with our JSON**, i.e. registered, not 404) and
+  the workspace tab renders `<StudioWorkspace>` with `MolStudio 标签 1 +` and the
+  empty state. The agent side did *not* reach the session, and chasing that found
+  three silent failures, none of which any unit test could see:
+  1. `2c9ac19`/`6862d60` — both poll loops cached
+     `getSnapshot().sessionId` and only replaced it from `subscribeState`, which
+     never fires on a page that restores a session before the plugin applies.
+     The loops self-heal by re-reading the id each iteration.
+  2. `91f8728` — `registerAll` registered tabs, the file action and the viewers
+     *before* the loops, and `ctx.effect` propagates a throw, so one descriptor
+     the installed better-sidebar rejects aborted everything after it: files
+     render, `bio_open` queues forever, `bio_measure` answers `no-client`. The
+     loops now register first (after the capability gate) and every registration
+     is wrapped in `guarded()`.
+  3. `0e74a13` — the stylesheet and the whole `registerAll` body are guarded too,
+     so a broken step logs instead of failing the plugin's activation.
+- Evidence: `tests/agent-opens.test.ts` / `tests/agent-commands.test.ts` pin the
+  session-id self-heal; `tests/registration.test.ts` pins the loop order and that
+  a throwing `registerTab`/`registerFileAction` leaves the viewers, the structure
+  tab and both loops registered. Gate: 474 pass / 0 fail, client 6852.2 KiB.
+- Remaining: the live acceptance items are still open — two agent opens → one
+  sidebar tab with two MolStudio tabs, close and reopen — because the app was
+  restarted mid-diagnosis and cannot be driven from here (no Accessibility for
+  keystrokes, window off the current Space). `cc906dc` makes the next attempt
+  self-explaining: the `no-client` message now names the sessions that did poll.
+- Next action: restart the app once (loads `cc906dc` + `0e74a13`), run
+  `bio_open samples/1crn.pdb` + `bio_add samples/0004_crop65.mrc` +
+  `bio_measure qscore`, and either close WS-03 or read the polled ids the
+  failure prints.
+
 ## Completion summary
 
 Filled when the workstreams close; this spec is Active.
