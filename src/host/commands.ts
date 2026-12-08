@@ -157,11 +157,36 @@ export class CommandRegistry {
   private readonly pending = new Map<string, Pending>();
   /** Sessions that have parked at least one poll (they have a live client). */
   private readonly polled = new Set<string>();
+  /**
+   * When each session last polled, kept for the `no-client` message.
+   *
+   * `polled` answers "may this session still answer?"; this answers "who *is*
+   * connected?" — the question that matters when the tool says nobody is. A
+   * mismatch between the id the model's session carries and the id the sidebar
+   * polls is silent otherwise: the host parks every request, and both sides
+   * look healthy.
+   */
+  private readonly polledAt = new Map<string, number>();
   private sequence = 0;
   /** Set by {@link dispose}: every later call settles instead of leaking. */
   private disposed = false;
 
   /** Mint the next request id. Per-registry, so it is stable in tests. */
+  /**
+   * Describe the sessions a client is actually polling.
+   *
+   * Appended to the `no-client` failure so a support thread (or a model) can
+   * see the id the sidebar uses instead of guessing why nothing arrives.
+   */
+  describeClients(now: number = Date.now()): string {
+    if (this.polledAt.size === 0) return "No BioViewer client has polled this host yet.";
+    const recent = [...this.polledAt.entries()]
+      .sort((left, right) => right[1] - left[1])
+      .slice(0, 3)
+      .map(([id, at]) => `${id} (${Math.max(0, Math.round((now - at) / 1000))}s ago)`);
+    return `Clients polling this host: ${recent.join(", ")}.`;
+  }
+
   mintId(): string {
     this.sequence += 1;
     return `command-${this.sequence}`;
@@ -208,6 +233,7 @@ export class CommandRegistry {
     // client is listening, and `request` uses it to tell "closed window" apart
     // from "slow engine".
     this.polled.add(sessionId);
+    this.polledAt.set(sessionId, Date.now());
     const queued = this.dequeue(sessionId);
     if (queued !== undefined) return queued;
     if (this.disposed || options.signal.aborted) return null;
@@ -308,7 +334,7 @@ export class CommandRegistry {
           return commandFailure(
             command.id,
             "no-client",
-            "No BioViewer client is connected to this session. Open the session sidebar (and a BioViewer tab) and call again.",
+            `No BioViewer client is connected to this session. Open the session sidebar (and a BioViewer tab) and call again. ${this.describeClients()}`,
           );
         case "abort":
           return commandFailure(

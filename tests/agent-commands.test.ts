@@ -1188,6 +1188,38 @@ describe("startAgentCommands", () => {
     stop();
   });
 
+  test("a no-client failure names the sessions that did poll", async () => {
+    // The failure this exists for: the sidebar polls a different session id than
+    // the tool call carries. Nothing throws, both sides look healthy, and every
+    // request is parked forever. Naming the polled ids turns that into one line.
+    const registry = new CommandRegistry();
+    await registry.wait("session-other", { signal: new AbortController().signal, timeoutMs: 5 });
+    const failure = await registry.request(
+      "session-mine",
+      { kind: "measure", metric: "geometry", labels: ["1abc.pdb"] },
+      { timeoutMs: 8, signal: new AbortController().signal },
+    );
+    expect(failure.ok).toBe(false);
+    if (failure.ok) return;
+    expect(failure.error.code).toBe("no-client");
+    expect(failure.error.message).toContain("session-other");
+    expect(failure.error.message).not.toContain("session-mine");
+    registry.dispose();
+  });
+
+  test("the no-client message is honest when nothing ever polled", async () => {
+    const registry = new CommandRegistry();
+    const failure = await registry.request(
+      "session-mine",
+      { kind: "measure", metric: "geometry", labels: ["1abc.pdb"] },
+      { timeoutMs: 8, signal: new AbortController().signal },
+    );
+    expect(failure.ok).toBe(false);
+    if (failure.ok) return;
+    expect(failure.error.message).toContain("has polled this host yet");
+    registry.dispose();
+  });
+
   test("dispose stops the loop and releases the parked poll", async () => {
     let settled = false;
     const impl = (async (_input: string | URL | Request, init?: RequestInit) => {
