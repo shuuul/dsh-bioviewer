@@ -2,8 +2,9 @@
  * Client half of dsh-bioviewer.
  *
  * It is a pure **consumer** of the third-party `dsh-better-sidebar` service: it
- * registers one file viewer per biomolecular format plus a "BioViewer" tab, and
- * owns no state of its own. Everything the host needs is in the descriptors.
+ * registers one file viewer per biomolecular format, a "BioViewer" browser tab,
+ * the single MolStudio workspace tab, and a file action, and owns no state of
+ * its own. Everything the host needs is in the descriptors.
  *
  * Two host behaviours shape the design, both read out of the installed
  * `dsh-better-sidebar@0.28.2` rather than assumed:
@@ -32,7 +33,13 @@ import noticeStyles from "./notices.css";
 
 import { BIO_FORMATS, detectBioFile, type BioFormat } from "../shared/formats";
 import { startAgentCommands } from "./agent-commands";
-import { startAgentOpens, STRUCTURE_TAB_ID } from "./agent-opens";
+import {
+  ensureWorkspace,
+  openPayloadInWorkspace,
+  startAgentOpens,
+  STRUCTURE_TAB_ID,
+  WORKSPACE_TAB_ID,
+} from "./agent-opens";
 import { fetchBioBytes } from "./bytes";
 import { BioBrowser } from "./browser";
 import { parseCmmMarkerSets } from "./cmm";
@@ -41,7 +48,8 @@ import { BioFileView, StructureTabView } from "./file-view";
 import { BioViewerMarkIcon } from "./icons";
 import { activeLocale } from "./locale";
 import type { BioViewerPayload, MarkersPayload, ViewerPayload } from "./payload";
-import { latestStudio } from "./studios";
+import { BioWorkspace } from "./workspace";
+import { commandStudioFor } from "./workspaces";
 
 /**
  * No hard service dependency: better-sidebar is an *optional* peer, so the
@@ -182,6 +190,112 @@ function looksGzipped(head: Uint8Array): boolean {
   return head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b;
 }
 
+/** The row fields a file action is handed (`FileActionRow` in better-sidebar). */
+interface BioFileActionRow {
+  readonly path: string;
+  readonly root: string | undefined;
+  readonly sessionId?: string;
+  readonly isDir: boolean;
+}
+
+/** What the action's `run` is handed: the row plus the host's error strip. */
+interface BioFileActionContext extends BioFileActionRow {
+  readonly fail: (message: string) => void;
+}
+
+/**
+ * Add "Open in BioViewer workspace" to the file tree's row menu.
+ *
+ * This is the explicit way to put a file into the workspace's MolStudio tabs. A
+ * file-tree **click** deliberately keeps its per-file viewer: that descriptor's
+ * `load()` is what the host re-runs after a successful model write (AGENTS
+ * contract 1), and routing clicks into the workspace would silently drop it.
+ *
+ * `registerFileAction` is a better-sidebar 0.31+ feature and the package is an
+ * optional peer (this repo supports >=0.30.0), so an older service degrades to
+ * "no action" — a warning, never a throw that would take the viewers down.
+ * The action stays out of the row's hover slot (`row: false`): it is a
+ * menu item, not a button on every file.
+ */
+function registerBioFileAction(ctx: Context): () => void {
+  const register = ctx.betterSidebar.registerFileAction;
+  if (typeof register !== "function") {
+    console.warn(
+      "[dsh-bioviewer] this better-sidebar does not expose registerFileAction; the \"open in workspace\" action is disabled",
+    );
+    return () => {};
+  }
+
+  return register({
+    id: `${ID_PREFIX}:open-in-workspace`,
+    label: () => t(activeLocale(), "action.openInWorkspace"),
+    icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
+    order: 50,
+    row: false,
+    // Extension check only: `when` runs on every row render, so it must stay
+    // cheap and side-effect free. A compressed bio file is claimed here too —
+    // this path fetches and inflates the bytes itself instead of asking the
+    // host to match a viewer.
+    when: (row: BioFileActionRow) => row.isDir !== true && detectBioFile(row.path) !== undefined,
+    run: async (context: BioFileActionContext): Promise<void> => {
+      const detected = detectBioFile(context.path);
+      if (detected === undefined) {
+        context.fail(t(activeLocale(), "action.unsupported"));
+        return;
+      }
+      // Prefer the row's own session; the snapshot is the fallback for a host
+      // that does not hand one over.
+      let sessionId = context.sessionId;
+      if (sessionId === undefined) {
+        try {
+          sessionId = ctx.betterSidebar.getSnapshot().sessionId;
+        } catch {
+          sessionId = undefined;
+        }
+      }
+      if (sessionId === undefined) {
+        context.fail(t(activeLocale(), "action.noSession"));
+        return;
+      }
+      // The row carries an absolute path, so `cwd` only has to be the tree's
+      // root for the host's relative-path validation.
+      const root = context.root;
+      const scope = root === undefined || root === "" ? { sessionId } : { sessionId, cwd: root };
+      // Mount the workspace first: a failed fetch then leaves no half-open tab,
+      // and a workspace that never mounts reports that instead of a read error.
+      const workspace = await ensureWorkspace(ctx.betterSidebar, sessionId);
+      if (workspace === undefined) {
+        context.fail(t(activeLocale(), "action.workspaceUnavailable"));
+        return;
+      }
+      const title = detected.baseName;
+      try {
+        const { bytes, gzip } = await readBytes(ctx, context.path, scope);
+        const payload: ViewerPayload =
+          detected.format.kind === "markers"
+            ? {
+                kind: "markers",
+                path: context.path,
+                title,
+                sets: parseCmmMarkerSets(new TextDecoder().decode(bytes), title),
+                gzip,
+              }
+            : {
+                kind: "bytes",
+                path: context.path,
+                title,
+                format: detected.format,
+                bytes,
+                gzip,
+              };
+        await openPayloadInWorkspace(workspace, payload, title);
+      } catch (error) {
+        context.fail(error instanceof Error ? error.message : String(error));
+      }
+    },
+  });
+}
+
 /** Register the viewers, the compressed-file sniffer and the browser tab. */
 function registerAll(ctx: Context): void {
   ctx.effect(() => injectStyles(), "dsh-bioviewer: viewer styles");
@@ -267,6 +381,30 @@ function registerAll(ctx: Context): void {
     "dsh-bioviewer: browser tab",
   );
 
+  // The one surface that holds N objects: `<StudioWorkspace>`, whose own tab bar
+  // is the multi-tab surface (spec 012). `single` keeps exactly one per session,
+  // so `bio_open` always addresses the same workspace; the tab is created by an
+  // open request too, never only from the + menu.
+  ctx.effect(
+    () =>
+      ctx.betterSidebar.registerTab({
+        id: WORKSPACE_TAB_ID,
+        title: () => t(activeLocale(), "tab.workspace"),
+        description: () => t(activeLocale(), "tab.workspaceDescription"),
+        icon: (size: number) => createElement(BioViewerMarkIcon, { size }),
+        order: 44,
+        single: true,
+        component: ({ scope }): ReactNode => createElement(BioWorkspace, { sessionId: scope.sessionId }),
+      }),
+    "dsh-bioviewer: workspace tab",
+  );
+
+  // File-tree entry point for the workspace. A file-tree *click* keeps opening a
+  // per-file viewer (contract 1: the host re-runs that descriptor's `load()`
+  // after a model write); this action is the explicit way to push a file into
+  // the workspace's MolStudio tabs instead.
+  ctx.effect(() => registerBioFileAction(ctx), "dsh-bioviewer: file action");
+
   // Where an agent-opened database structure lands. It is `hidden` because it is
   // only ever opened programmatically, and it declares `createTab` because the
   // native surface otherwise focuses an existing tab of the same type — which
@@ -332,14 +470,15 @@ function registerAll(ctx: Context): void {
 
   // Receive `bio_measure` / `bio_align` commands from the host half and post
   // their numbers back. Same long poll as the open loop plus a result POST; the
-  // labels are resolved against the most recently registered studio, so a
-  // command measures what the user currently has on screen.
+  // labels are resolved against the active workspace tab first (what the user is
+  // looking at), then the newest per-file studio, so a command measures the
+  // canvas the reader sees.
   ctx.effect(
     () =>
       startAgentCommands({
         getSessionId: () => ctx.betterSidebar.getSnapshot().sessionId,
         subscribeSession: (listener) => ctx.betterSidebar.subscribeState(listener),
-        getStudio: (sessionId) => latestStudio(sessionId)?.studio,
+        getStudio: (sessionId) => commandStudioFor(sessionId),
         onError: (error) => {
           console.warn("[dsh-bioviewer] the agent-command poll failed", error);
         },

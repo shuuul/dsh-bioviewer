@@ -2,6 +2,14 @@
  * Client half of agent-triggered opening: the loop that receives an
  * `bio_open` request from the host and shows it.
  *
+ * Since spec 012 an open lands as a **MolStudio tab inside the BioViewer
+ * workspace** (one DSH sidebar tab, N MolStudio tabs): `bio_open` adds a
+ * workspace tab, `bio_add` stacks into the workspace's *active* studio. The
+ * per-file viewers are still the fallback when no workspace is mounted — a
+ * session whose only viewer is a file-tree tab must keep working — and the
+ * workspace is created by opening its sidebar tab and waiting (bounded) for it
+ * to register itself.
+ *
  * The transport is a **long poll** rather than a WebSocket. The host holds one
  * `GET bioviewer/open?sessionId=…` open until it has something to push (or its
  * ~25 s hold expires), so an idle sidebar costs one parked request instead of a
@@ -18,6 +26,7 @@
 import { isOpenRequest, type OpenRequest } from "../shared/opens";
 import { loadIntoStudio } from "./load";
 import { payloadFromOpenRequest, type ReadBioFile } from "./open-payload";
+import type { ViewerPayload } from "./payload";
 import {
   clearOpening,
   enqueuePending,
@@ -29,15 +38,35 @@ import {
   type StudioHandle,
 } from "./studios";
 import { pluginRouteUrl } from "./transport";
+import { waitForWorkspace, workspaceFor, type WorkspaceEntry } from "./workspaces";
 
 /** Our host route, written without a leading slash (see `./transport.ts`). */
 export const OPEN_ROUTE = "bioviewer/open";
 
 /**
- * Descriptor id of the tab a database structure opens into. It is `hidden`
- * because it is only ever opened programmatically, never from the `+` menu.
+ * Descriptor id of the tab a database structure opens into when no workspace is
+ * mounted. It is `hidden` because it is only ever opened programmatically, never
+ * from the `+` menu.
  */
 export const STRUCTURE_TAB_ID = "dsh-bioviewer:structure";
+
+/**
+ * Descriptor id of the single workspace tab (`src/client/workspace.tsx`).
+ *
+ * `bio_open` opens it through the host when it is not mounted yet and waits for
+ * the component to register itself; the file action uses the same path.
+ */
+export const WORKSPACE_TAB_ID = "dsh-bioviewer:workspace";
+
+/**
+ * How long to wait for the workspace tab to mount.
+ *
+ * `openTab()` is fire-and-forget: the host renders the tab on a later paint, so
+ * an immediately following `addTab()` would have no handle. The wait is
+ * bounded because a workspace that never mounts must fall back to the per-file
+ * viewer instead of leaving the open hanging forever.
+ */
+export const WORKSPACE_OPEN_TIMEOUT_MS = 10_000;
 
 /**
  * The slice of the better-sidebar service this module drives.
@@ -116,6 +145,91 @@ export function dispatchOpen(sink: OpenSink, sessionId: string, request: OpenReq
 }
 
 /**
+ * Make sure a session has a mounted workspace, opening its sidebar tab when not.
+ *
+ * @returns the live workspace, or `undefined` when the tab never registered —
+ * the caller then falls back to the per-file viewer rather than hanging.
+ */
+export async function ensureWorkspace(
+  sink: OpenSink,
+  sessionId: string,
+  options: { readonly timeoutMs?: number; readonly signal?: AbortSignal } = {},
+): Promise<WorkspaceEntry | undefined> {
+  const live = workspaceFor(sessionId);
+  if (live !== undefined) return live;
+  sink.openTab({ type: WORKSPACE_TAB_ID }, { sessionId });
+  const entry = await waitForWorkspace(sessionId, {
+    timeoutMs: options.timeoutMs ?? WORKSPACE_OPEN_TIMEOUT_MS,
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  });
+  // The tab may have mounted and been replaced (a StrictMode double mount, HMR)
+  // between the registration and this continuation: use the live one, never a
+  // registration that has already been disposed.
+  return entry === undefined ? undefined : workspaceFor(sessionId) ?? entry;
+}
+
+/** Where one request landed, for the caller's log and the tests. */
+export interface WorkspaceDelivery {
+  readonly via: "workspace";
+  /** The MolStudio tab, when the delivery created one. */
+  readonly tabId: string | undefined;
+}
+
+/**
+ * Load a resolved payload into a **new** workspace tab.
+ *
+ * The payload is fetched before the tab is created, so a path that cannot be
+ * read leaves no empty tab behind. Loading goes through `loadIntoStudio`, which
+ * is the one place that routes a payload and replaces a same-label object.
+ */
+export async function openPayloadInWorkspace(
+  workspace: WorkspaceEntry,
+  payload: ViewerPayload,
+  title: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceDelivery> {
+  const { tab, studio } = await workspace.addTab({ title });
+  await loadIntoStudio(studio, payload, signal);
+  return { via: "workspace", tabId: tab.id };
+}
+
+/**
+ * `bio_open` inside a mounted workspace: one request, one MolStudio tab.
+ *
+ * The title is what the model and the canvas see, so it becomes the tab title
+ * instead of MolStudio's generic "Tab N".
+ */
+export async function openInWorkspace(
+  workspace: WorkspaceEntry,
+  request: OpenRequest,
+  readFile: ReadBioFile,
+  signal?: AbortSignal,
+): Promise<WorkspaceDelivery> {
+  const payload = await payloadFromOpenRequest(request, readFile, signal);
+  return openPayloadInWorkspace(workspace, payload, request.title, signal);
+}
+
+/**
+ * `bio_add` inside a mounted workspace: stack into the **active** studio.
+ *
+ * There is no tab selection on the workspace handle, so the user's active tab
+ * is the only target: that is the canvas they are looking at, and the studio an
+ * analysis tool addresses. Errors surface through the workspace's own banner and
+ * the loop's `onError`, exactly like a failed per-file load.
+ */
+export async function addToWorkspace(
+  workspace: WorkspaceEntry,
+  request: OpenRequest,
+  readFile: ReadBioFile,
+  signal?: AbortSignal,
+): Promise<WorkspaceDelivery> {
+  const payload = await payloadFromOpenRequest(request, readFile, signal);
+  const studio = await workspace.activeStudio();
+  await loadIntoStudio(studio, payload, signal);
+  return { via: "workspace", tabId: workspace.activeTabId };
+}
+
+/**
  * Route one agent request: `open` always makes a tab; `add` stacks into the
  * live studio, or opens a tab if this session has none yet. Adds that arrive
  * while that first tab is still mounting wait and flush when it registers.
@@ -191,6 +305,13 @@ export interface AgentOpenLoopOptions {
    * rate regardless of how fast the host answers.
    */
   readonly minPollIntervalMs?: number;
+  /**
+   * How long an open waits for the workspace tab it just requested.
+   *
+   * Defaults to {@link WORKSPACE_OPEN_TIMEOUT_MS}. Exposed so a test can prove
+   * the timeout path without waiting the real ten seconds.
+   */
+  readonly workspaceOpenTimeoutMs?: number;
 }
 
 /**
@@ -204,18 +325,66 @@ export function startAgentOpens(options: AgentOpenLoopOptions): () => void {
   const minPollInterval = options.minPollIntervalMs ?? 250;
   const stopped = new AbortController();
 
+  const readFile: ReadBioFile =
+    options.readFile ??
+    (async (path) => {
+      throw new Error(`dsh-bioviewer: the bio request for "${path}" needs the host file route`);
+    });
+
   const addToStudio = (handle: StudioHandle, request: OpenRequest): void => {
-    const readFile: ReadBioFile =
-      options.readFile ??
-      (async (path) => {
-        throw new Error(`dsh-bioviewer: bio_add of "${path}" needs the host file route`);
-      });
     void payloadFromOpenRequest(request, readFile, stopped.signal)
       .then((payload) => loadIntoStudio(handle.studio, payload, stopped.signal))
       .catch((error: unknown) => {
         handle.reportError(error);
         options.onError?.(error);
       });
+  };
+
+  /**
+   * Route one request to the surface that should show it.
+   *
+   * A mounted workspace owns both modes: `open` creates a MolStudio tab, `add`
+   * stacks into the active one. Without a workspace, `open` first tries to
+   * create it — the spec's "one sidebar tab" surface — and only falls back to
+   * the pre-012 per-file viewer when that tab never mounts. `add` keeps the
+   * legacy newest-studio/queue path, because a session may legitimately be
+   * looking at a per-file tab and `bio_add` must still reach it.
+   */
+  const routeRequest = async (sessionId: string, request: OpenRequest): Promise<void> => {
+    const workspace = workspaceFor(sessionId);
+    if (request.mode === "open") {
+      try {
+        if (workspace !== undefined) {
+          await openInWorkspace(workspace, request, readFile, stopped.signal);
+          return;
+        }
+        const opened = await ensureWorkspace(options.sink, sessionId, {
+          signal: stopped.signal,
+          timeoutMs: options.workspaceOpenTimeoutMs ?? WORKSPACE_OPEN_TIMEOUT_MS,
+        });
+        if (opened !== undefined) {
+          await openInWorkspace(opened, request, readFile, stopped.signal);
+          return;
+        }
+      } catch (error) {
+        // The workspace path was taken; falling through would open the request a
+        // second time in a per-file viewer.
+        options.onError?.(error);
+        return;
+      }
+    } else if (workspace !== undefined) {
+      try {
+        await addToWorkspace(workspace, request, readFile, stopped.signal);
+      } catch (error) {
+        options.onError?.(error);
+      }
+      return;
+    }
+    // No workspace: the pre-012 per-file viewer / hidden structure tab. A loop
+    // that stopped while the bounded wait was running (session switch, dispose)
+    // must not dispatch into the new session.
+    if (stopped.signal.aborted) return;
+    handleViewerRequest(options.sink, sessionId, request, addToStudio);
   };
 
   setStudioReadyHandler((sessionId, handle) => {
@@ -281,7 +450,7 @@ export function startAgentOpens(options: AgentOpenLoopOptions): () => void {
         backoff = 0;
         if (request !== null) {
           try {
-            handleViewerRequest(options.sink, current, request, addToStudio);
+            await routeRequest(current, request);
           } catch (error) {
             // A disabled tab type or a removed file must not kill the loop.
             options.onError?.(error);

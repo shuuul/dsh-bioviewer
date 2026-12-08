@@ -1,10 +1,14 @@
 /**
- * Pure workspace helpers for the BioViewer sidebar tab.
+ * Pure file-tree helpers for the BioViewer browser tab.
  *
  * Everything here is framework-free (no React, no DSH imports) so it can be
  * unit-tested directly; {@link ./browser.tsx} owns the rendering and the
  * lifecycle. The only project dependency is the shared format table, used to
  * decide which names are bio files.
+ *
+ * It is named `browser-tree.ts` because `workspace.tsx` is the MolStudio
+ * workspace surface (spec 012): one module name cannot hold both, and an
+ * extensionless `./workspace` import would silently resolve the helpers.
  *
  * Wire contract (verified against dsh-better-sidebar 0.33.0,
  * `lib/types/client/api.d.ts` + `src/index.ts`):

@@ -99,8 +99,10 @@ flowchart TD
 Note the two independent entry points into the same viewer: a user clicking a
 file goes through better-sidebar's matcher and our `load()`, while an agent open
 or add goes through the tool and the poll loop. `bio_open` always makes a new
-tab; `bio_add` stacks into the live studio (or opens one if none exists). Both
-end at `BioViewer`.
+**MolStudio tab inside the one workspace tab** (opening that sidebar tab first
+when it is not mounted); `bio_add` stacks into the workspace's active MolStudio
+tab, or into the newest per-file `BioViewer` studio when no workspace is
+mounted. Both end at `MolStudio`.
 
 | Path | Role |
 | --- | --- |
@@ -110,10 +112,12 @@ end at `BioViewer`.
 | `src/host/registry.ts` | Per-session open queue + parked long-poll waiters (consume-once, bounded). |
 | `src/host/commands.ts` | Per-session analysis command queue + awaited results; mints ids, enforces the budget and the never-polled grace. |
 | `src/host/route.ts` | The fenced `GET /bioviewer/open`, `GET /bioviewer/command` polls and the `POST /bioviewer/result` answer. |
-| `src/client/index.tsx` | **Client half entry.** Registers the viewers, the compressed-file sniffer and both tabs. Owns stylesheet injection and the host-route resolver. |
-| `src/client/agent-opens.ts` | The poll loop that receives agent opens/adds and dispatches them. |
+| `src/client/index.tsx` | **Client half entry.** Registers the viewers, the compressed-file sniffer, the browser/structure/workspace tabs and the "open in workspace" file action. Owns stylesheet injection and the host-route resolver. |
+| `src/client/agent-opens.ts` | The poll loop that receives agent opens/adds and dispatches them: workspace tab for `open`, active workspace studio for `add`, per-file fallback. |
 | `src/client/agent-commands.ts` | The command poll loop: resolves labels against the live studio, calls MolStudio and posts the numbers back. |
-| `src/client/studios.ts` | Live MolStudio registry so `bio_add` can stack into the current canvas. |
+| `src/client/studios.ts` | Live per-file `MolStudio` registry so `bio_add` can stack into the current file tab. |
+| `src/client/workspace.tsx` | `BioWorkspace`: the body of the single sidebar tab, one `<StudioWorkspace>` per session with the engine/theme/locale wiring and the registry callbacks. |
+| `src/client/workspaces.ts` | Per-session registry of the live workspace: add a MolStudio tab, follow the active studio, wait (bounded) for the tab to mount; `commandStudioFor` prefers it over the per-file registry. |
 | `src/client/transport.ts` | Prefix-safe URL resolution for this plugin's own host routes. |
 | `src/shared/formats.ts` | Pure format table + `detectBioFile` / `isBioFile`. Zero imports. |
 | `src/shared/opens.ts` | The agent-open wire contract (`OpenRequest`, `parseOpenTarget`, …). Shared by both halves. |
@@ -121,7 +125,8 @@ end at `BioViewer`.
 | `src/client/bytes.ts` | Fetches raw bytes from the host media route and gunzips them. |
 | `src/client/load.ts` | `loadIntoStudio`: routes a payload to `loadStructure`/`loadVolume`/`loadPdb`/…/`loadMarkers`, and replaces a same-label object instead of stacking a duplicate. |
 | `src/client/studio.tsx` | `BioViewer`: renderer of an already-fetched payload; registers its studio so `bio_add` can stack further objects. |
-| `src/client/browser.tsx` | The "BioViewer" tab page (workspace bio-file navigator). |
+| `src/client/browser.tsx` | The "BioViewer" browser tab page (workspace bio-file navigator). |
+| `src/client/browser-tree.ts` | Pure, DOM-free helpers for that browser: bio-file collection, the `fs.trees`/`session.cwd` envelopes, "go up". Renamed from `workspace.ts` when `workspace.tsx` took the name. |
 | `src/client/cmm.ts` | Pure, DOM-free `.cmm` parser producing `@molstudio/core`'s `MarkerSet[]`. |
 | `src/client/file-view.tsx` | The viewer's leaf components (`BioFileView`, `StructureTabView`, `BioNotice`). Every payload carries a `kind`, so there is one render path. |
 | `src/client/theme.ts` | DSH colour-scheme detection (mirrors the host's own logic). |
@@ -202,6 +207,13 @@ These were read out of the installed `dsh-better-sidebar` and
      as `"structure"` matches nothing on reload and silently restores the
      duplicate-stacking bug. When a studio cannot report a kind the match falls
      back to label-only, so it replaces rather than silently removing nothing.
+   The workspace keeps the same rule: every MolStudio tab is its own studio and
+   every payload reaching it goes through `loadIntoStudio`, so an in-place reload
+   (or a second `bio_add` of the same label) replaces within that tab. The agent
+   never reuses a workspace tab for a different object — `bio_open` adds one —
+   and a DSH file-tree click still reloads its own per-file tab, not a workspace
+   tab, because that descriptor is where the host's post-write `load()` call
+   lands.
    Removal and load are serialized together per studio. Queued work uses its
    effect's AbortSignal so superseded requests never start. Core **0.1.5** makes
    `getSnapshot()` flush a scheduled rebuild, so a read right after an awaited
@@ -228,10 +240,10 @@ These were read out of the installed `dsh-better-sidebar` and
     the host tree". There is therefore **no host-side API** that pushes an open
     into the browser, which is why `bio_open` / `bio_add` exist: the tool queues
     a request (`src/host/registry.ts`), the client long-polls it back
-    (`GET /bioviewer/open`), and the client either calls `ctx.betterSidebar.openFile`
-    / `openTab` (`bio_open`, or the first `bio_add`) or `loadIntoStudio` on the
-    live canvas (`bio_add` once a studio has registered). Do not "simplify" this
-    into a host-side sidebar call; there isn't one. Two consequences worth remembering: the poll is **consume-once**, so a
+    (`GET /bioviewer/open`), and the client calls `ctx.betterSidebar.openTab` to
+    mount/point at the workspace (or, with no workspace, `openFile` / the hidden
+    structure tab) and then `loadIntoStudio` on the resolved studio. Do not
+    "simplify" this into a host-side sidebar call; there isn't one. Two consequences worth remembering: the poll is **consume-once**, so a
     request reaches exactly one client (same guarantee better-sidebar's
     agent-open socket gives), and `apply()` must never throw on a partial service
     — `registerAll` capability-checks `getSnapshot`/`subscribeState` and degrades
@@ -354,6 +366,29 @@ These were read out of the installed `dsh-better-sidebar` and
     poll (with `null`) and every pending request (with `aborted`) so a closing
     tab cannot leave a tool waiting. A result POST that arrives after that is
     refused.
+
+15. **One sidebar tab, N MolStudio tabs — and no `selectTab`.**
+    `<StudioWorkspace>` (spec 012) owns the tab bar: `addTab(spec?)` returns
+    `{ tab, ready }`, where `ready` is the tab's `MolStudio` and rejects if the
+    tab is closed before its viewer exists; `closeTab(id)` refuses the last tab
+    unless the workspace also has a grid. The handle exposes **no**
+    `selectTab`/`setActiveTab`, so the user's active tab — reported by
+    `onActiveStudioChange(studio, tab)` — is the only reliable `bio_add` target.
+    Two consequences that fail silently:
+    - `StudioWorkspace` always seeds one default tab when `initialTabs` is empty
+      (it also refuses to close the last tab), so a naive `bio_open` leaves a
+      blank "Tab 1" beside its object. The registry (`src/client/workspaces.ts`)
+      passes a known seeded id and closes it on the first `addTab`; do not remove
+      that, and do not expect the first add to be "tab 1".
+    - `openTab()` only *queues* the sidebar tab; the component mounts on a later
+      paint. `bio_open` therefore opens the tab, waits (bounded by
+      `WORKSPACE_OPEN_TIMEOUT_MS`, 10 s) for `registerWorkspace`, and only then
+      adds — a synchronous `addTab` right after `openTab` has no handle and must
+      not be invented.
+    The workspace root is a native tab body, so contract 5 applies to it too:
+    `height: 100%; min-height: 0`, and `StudioWorkspace` fills the box. Every
+    tab's `<Studio>` gets `studioOptions={STUDIO_OPTIONS}` (contract 13), so an
+    agent-opened tab has the same embedded wasm as a per-file viewer.
 
 ## DSH version coupling
 

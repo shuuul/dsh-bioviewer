@@ -1,14 +1,24 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   dispatchOpen,
+  ensureWorkspace,
   handleViewerRequest,
   pollOpenRequest,
   startAgentOpens,
   STRUCTURE_TAB_ID,
+  WORKSPACE_TAB_ID,
   type OpenSink,
 } from "../src/client/agent-opens";
 import type { StudioLike } from "../src/client/load";
 import { isOpening, latestStudio, registerStudio, resetStudios, setStudioReadyHandler, takePending } from "../src/client/studios";
+import {
+  registerWorkspace,
+  resetWorkspaces,
+  workspaceFor,
+  type WorkspaceHandle,
+  type WorkspaceRegistration,
+  type WorkspaceTabInfo,
+} from "../src/client/workspaces";
 import type { OpenRequest } from "../src/shared/opens";
 
 /** A fetch double that records its calls and answers from a script. */
@@ -129,6 +139,94 @@ describe("pollOpenRequest", () => {
 
 afterEach(() => {
   resetStudios();
+  resetWorkspaces();
+});
+
+/** A studio double that records what got loaded into it. */
+function recordingStudio(): { studio: StudioLike; loads: string[] } {
+  const loads: string[] = [];
+  const studio = {
+    loadStructure: async (options: { label: string }) => {
+      loads.push(`structure:${options.label}`);
+    },
+    loadVolume: async (options: { label: string }) => {
+      loads.push(`volume:${options.label}`);
+    },
+    loadPdb: async (id: string) => {
+      loads.push(`pdb:${id}`);
+    },
+    loadEmdb: async (id: string) => {
+      loads.push(`emdb:${id}`);
+    },
+    getSnapshot: () => ({ objects: [] }),
+    remove: async () => {},
+  } as unknown as StudioLike;
+  return { studio, loads };
+}
+
+/**
+ * Mount a fake workspace for a session.
+ *
+ * `addTab` resolves immediately (the component would resolve after creating a
+ * viewer), and `closeTab` records the seeded tab the registry drops on the first
+ * add.
+ */
+function mountWorkspace(
+  sessionId: string,
+  studio: StudioLike,
+): { registration: WorkspaceRegistration; closed: string[] } {
+  let seq = 0;
+  const closed: string[] = [];
+  const handle: WorkspaceHandle = {
+    addTab(spec) {
+      seq += 1;
+      const tab: WorkspaceTabInfo = { id: `workspace-tab-${seq}`, title: spec?.title ?? `Tab ${seq}` };
+      return { tab, ready: Promise.resolve(studio) };
+    },
+    closeTab(id) {
+      closed.push(id);
+    },
+  };
+  const registration = registerWorkspace(sessionId, handle, { initialTabId: "seed-tab" });
+  return { registration, closed };
+}
+
+describe("ensureWorkspace", () => {
+  test("returns the mounted workspace without touching the sink", async () => {
+    const { studio } = recordingStudio();
+    const { registration } = mountWorkspace("s1", studio);
+    const calls: string[] = [];
+    const sink: OpenSink = {
+      openFile: () => calls.push("file"),
+      openTab: (seed) => calls.push(`tab:${seed.type}`),
+    };
+    expect(await ensureWorkspace(sink, "s1", { timeoutMs: 20 })).toBe(workspaceFor("s1"));
+    expect(calls).toEqual([]);
+    registration.dispose();
+  });
+
+  test("opens the workspace tab and waits for it to register", async () => {
+    const { studio } = recordingStudio();
+    const calls: string[] = [];
+    const sink: OpenSink = {
+      openFile: () => calls.push("file"),
+      openTab: (seed) => {
+        calls.push(`tab:${seed.type}`);
+        // Model the host rendering the tab on a later task.
+        setTimeout(() => {
+          registerWorkspace("s1", { addTab: () => ({ tab: { id: "w1", title: "t" }, ready: Promise.resolve(studio) }), closeTab: () => {} }, { initialTabId: "seed" });
+        }, 0);
+      },
+    };
+    const entry = await ensureWorkspace(sink, "s1", { timeoutMs: 500 });
+    expect(entry).toBe(workspaceFor("s1"));
+    expect(calls).toEqual([`tab:${WORKSPACE_TAB_ID}`]);
+  });
+
+  test("returns undefined when the tab never mounts", async () => {
+    const sink: OpenSink = { openFile: () => {}, openTab: () => {} };
+    expect(await ensureWorkspace(sink, "s1", { timeoutMs: 15 })).toBeUndefined();
+  });
 });
 
 describe("dispatchOpen", () => {
@@ -249,7 +347,7 @@ describe("startAgentOpens", () => {
     const seen: string[] = [];
     const sink: OpenSink = {
       openFile: (_scope, path) => seen.push(`file:${path}`),
-      openTab: (seed) => seen.push(`tab:${seed.path}`),
+      openTab: (seed) => seen.push(`tab:${seed.type}:${seed.path ?? ""}`),
     };
     const { impl, calls } = fetchScript([
       () => json({ ok: true, value: { request: FILE_REQUEST } }),
@@ -263,9 +361,12 @@ describe("startAgentOpens", () => {
       routeUrl,
       retryDelayMs: 5,
       minPollIntervalMs: 10,
+      // The workspace tab is requested first; this test's sink never mounts it,
+      // so the bounded wait must expire into the per-file fallback.
+      workspaceOpenTimeoutMs: 20,
     });
-    await until(() => seen.length > 0);
-    expect(seen).toEqual(["file:/w/1abc.pdb"]);
+    await until(() => seen.length >= 2);
+    expect(seen).toEqual([`tab:${WORKSPACE_TAB_ID}:`, "file:/w/1abc.pdb"]);
     // The loop parks a second request rather than exiting.
     await until(() => calls.length >= 2);
     stop();
@@ -275,7 +376,7 @@ describe("startAgentOpens", () => {
     const seen: string[] = [];
     const sink: OpenSink = {
       openFile: () => seen.push("file"),
-      openTab: (seed) => seen.push(`tab:${seed.path}`),
+      openTab: (seed) => seen.push(`tab:${seed.type}:${seed.path ?? ""}`),
     };
     const { impl } = fetchScript([
       () => json({ ok: true, value: { request: STRUCTURE_REQUEST } }),
@@ -289,10 +390,108 @@ describe("startAgentOpens", () => {
       routeUrl,
       retryDelayMs: 5,
       minPollIntervalMs: 10,
+      workspaceOpenTimeoutMs: 20,
     });
-    await until(() => seen.length > 0);
-    expect(seen).toEqual(["tab:pdb:1CBS"]);
+    await until(() => seen.length >= 2);
+    expect(seen).toEqual([`tab:${WORKSPACE_TAB_ID}:`, `tab:${STRUCTURE_TAB_ID}:pdb:1CBS`]);
     stop();
+  });
+
+  loopTest("a mounted workspace receives an open as a MolStudio tab", async () => {
+    const { studio, loads } = recordingStudio();
+    const { registration, closed } = mountWorkspace("s1", studio);
+    const sinkCalls: string[] = [];
+    const sink: OpenSink = {
+      openFile: () => sinkCalls.push("file"),
+      openTab: () => sinkCalls.push("tab"),
+    };
+    const { impl } = fetchScript([
+      () => json({ ok: true, value: { request: STRUCTURE_REQUEST } }),
+      (init?: RequestInit) => parked(init),
+    ]);
+    const stop = startAgentOpens({
+      getSessionId: () => "s1",
+      subscribeSession: () => () => {},
+      sink,
+      fetchImpl: impl,
+      routeUrl,
+      retryDelayMs: 5,
+      minPollIntervalMs: 10,
+      workspaceOpenTimeoutMs: 20,
+    });
+    await until(() => loads.length > 0);
+    // No per-file viewer and no fallback tab: the request became a workspace tab.
+    expect(sinkCalls).toEqual([]);
+    expect(loads).toEqual(["pdb:1CBS"]);
+    expect(closed).toEqual(["seed-tab"]);
+    stop();
+    registration.dispose();
+  });
+
+  loopTest("an open waits for the workspace tab the host mounts", async () => {
+    const { studio, loads } = recordingStudio();
+    const sinkCalls: string[] = [];
+    const sink: OpenSink = {
+      openFile: () => sinkCalls.push("file"),
+      openTab: (seed) => {
+        sinkCalls.push(`tab:${seed.type}`);
+        // The host renders the tab on a later task, so `bio_open` must win the
+        // race against its own bounded wait rather than fall back.
+        setTimeout(() => mountWorkspace("s1", studio), 0);
+      },
+    };
+    const { impl } = fetchScript([
+      () => json({ ok: true, value: { request: STRUCTURE_REQUEST } }),
+      (init?: RequestInit) => parked(init),
+    ]);
+    const stop = startAgentOpens({
+      getSessionId: () => "s1",
+      subscribeSession: () => () => {},
+      sink,
+      fetchImpl: impl,
+      routeUrl,
+      retryDelayMs: 5,
+      minPollIntervalMs: 10,
+      workspaceOpenTimeoutMs: 500,
+    });
+    // The request waits for the mount and then lands in the workspace: no
+    // fallback tab is ever requested.
+    await until(() => loads.length > 0);
+    expect(workspaceFor("s1")).toBeDefined();
+    expect(loads).toEqual(["pdb:1CBS"]);
+    expect(sinkCalls).toEqual([`tab:${WORKSPACE_TAB_ID}`]);
+    stop();
+  });
+
+  loopTest("bio_add stacks into the active workspace studio", async () => {
+    const { studio, loads } = recordingStudio();
+    const { registration } = mountWorkspace("s1", studio);
+    const tab = { id: "workspace-tab-9", title: "map.mrc" };
+    registration.activeChange(studio, tab);
+    const sinkCalls: string[] = [];
+    const sink: OpenSink = {
+      openFile: () => sinkCalls.push("file"),
+      openTab: () => sinkCalls.push("tab"),
+    };
+    const { impl } = fetchScript([
+      () => json({ ok: true, value: { request: ADD_STRUCTURE } }),
+      (init?: RequestInit) => parked(init),
+    ]);
+    const stop = startAgentOpens({
+      getSessionId: () => "s1",
+      subscribeSession: () => () => {},
+      sink,
+      fetchImpl: impl,
+      routeUrl,
+      retryDelayMs: 5,
+      minPollIntervalMs: 10,
+      workspaceOpenTimeoutMs: 20,
+    });
+    await until(() => loads.length > 0);
+    expect(loads).toEqual(["emdb:EMD-1234"]);
+    expect(sinkCalls).toEqual([]);
+    stop();
+    registration.dispose();
   });
 
   loopTest("waits without polling while no session is mounted", async () => {
@@ -392,6 +591,7 @@ describe("startAgentOpens", () => {
       routeUrl,
       retryDelayMs: 5,
       minPollIntervalMs: 10,
+      workspaceOpenTimeoutMs: 20,
       onError: (error) => errors.push(error),
     });
     await until(() => opened > 0);

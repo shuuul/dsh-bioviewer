@@ -87,9 +87,9 @@ Not in scope:
 
 | ID | Deliverable | Owner | Status | Dependencies | Verification |
 | --- | --- | --- | --- | --- | --- |
-| WS-01 | `BioWorkspace` + registry + sidebar tab registration | Unassigned | Pending | None | `bun test tests/workspace.test.ts` |
-| WS-02 | `bio_open` / `bio_add` routing into workspace tabs | Unassigned | Pending | WS-01 | `bun test tests/agent-opens.test.ts tests/host-tool.test.ts` |
-| WS-03 | File action + docs | Unassigned | Pending | WS-02 | `bun run verify:fast`, live host check |
+| WS-01 | `BioWorkspace` + registry + sidebar tab registration | workspace-tabs | Done | None | `bun test tests/workspace.test.ts` |
+| WS-02 | `bio_open` / `bio_add` routing into workspace tabs | workspace-tabs | Done | WS-01 | `bun test tests/agent-opens.test.ts tests/host-tool.test.ts` |
+| WS-03 | File action + docs | workspace-tabs | Done | WS-02 | `bun run verify:fast` (500 pass), live host check pending |
 
 ## Verification
 
@@ -114,6 +114,70 @@ Not in scope:
 - Remaining: all workstreams. Blocked on spec 011's implementation touching the
   same agent-open files, so it starts after that lands.
 - Next action: claim WS-01.
+
+### 2026-12-08 — workspace-tabs — WS-01/WS-02/WS-03
+
+- Changed:
+  - `src/client/workspace.tsx` (new): `BioWorkspace`, one `<StudioWorkspace>` per
+    session with `studioOptions={STUDIO_OPTIONS}`, theme/locale passthrough and
+    the registry callbacks; root is `height: 100%; min-height: 0` (contract 5).
+  - `src/client/workspaces.ts` (new): per-session registry — `addTab()`, the
+    active studio (`onActiveStudioChange`), `waitForWorkspace` (bounded tab
+    mount), `commandStudioFor` (workspace studio, then `latestStudio`), dispose
+    settling every pending add/wait.
+  - `src/client/index.tsx`: registers `dsh-bioviewer:workspace` (`single: true`,
+    order 44), registers a `row: false` `registerFileAction`
+    (`dsh-bioviewer:open-in-workspace`) that fetches bytes through
+    `fetchBioBytes`/`detectBioFile` and adds a workspace tab, and passes
+    `commandStudioFor` as the analysis `getStudio`.
+  - `src/client/agent-opens.ts`: `bio_open` adds a workspace tab (opening the
+    sidebar tab and waiting up to `WORKSPACE_OPEN_TIMEOUT_MS` = 10 s when it is
+    not mounted, then falling back to the pre-012 per-file viewer); `bio_add`
+    targets the workspace's active studio, falling back to the legacy
+    newest-studio/queue path when no workspace is mounted.
+  - `src/client/agent-opens.ts` also exports `ensureWorkspace`,
+    `openInWorkspace`, `addToWorkspace`, `openPayloadInWorkspace` and
+    `WorkspaceDelivery` so the file action and the loop share one path.
+  - `src/client/workspace.ts` (the old pure tree helpers) is renamed
+    `src/client/browser-tree.ts`, its test `tests/browser-tree.test.ts`: the
+    spec's `workspace.tsx` name cannot coexist with an extensionless
+    `./workspace` import of the helpers (TS resolves `.ts` first, silently).
+  - Tests: `tests/workspace.test.ts` (new registry suite, 19 tests),
+    `tests/agent-opens.test.ts` (workspace open/add/fallback/wait),
+    `tests/registration.test.ts` (three tabs + file action shape),
+    `tests/build.test.ts` (built bundle registers the workspace tab and action).
+  - Docs: `AGENTS.md` rows + contract 15; `README.md` / `README_EN.md` Usage and
+    "Agent 打开与分析"; locale keys in `src/client/copy.ts` (`tab.workspace`,
+    `tab.workspaceDescription`, `workspace.initialTab`, `action.*`), which is
+    this plugin's real UI catalog — `locale/*.json` holds only discovery
+    metadata (`meta.title`/`meta.description`), so no key was added there.
+- Evidence: `bun run verify:fast` → `Specs check passed.`, lint `0 warnings and
+  0 errors`, typecheck clean, build `lib/index.js` 24.1 KiB / `lib/client.js`
+  6867.7 KiB (7,032,503 B), **500 tests pass / 0 fail** across 27 files.
+  `StudioWorkspace.d.ts` and the shipped `StudioWorkspace.js` (seeded `tab-1`,
+  `closeTab` refuses the last tab, `onActiveStudioChange` on `studioRevision`)
+  are cited in the code comments.
+- Deviations:
+  - The `bio_open` tool result cannot name the **MolStudio tab id**: the host
+    tool returns before the client has received the request (consume-once poll),
+    so the id does not exist on the host yet. The client dispatch returns
+    `{ via: "workspace", tabId }` and the model gets the object title/label,
+    which is also the `bio_measure` label. The result strings keep their
+    `Opened/Added` wording, updated in the docs to say "workspace tab".
+  - The seeded tab is closed by the registry on the first `addTab` (rather than
+    loading into it) so the first object's tab carries the object's title
+    instead of "Tab 1". `addTab()` + `loadIntoStudio` is otherwise exactly the
+    spec shape and never uses `source:`.
+  - `bio_add` with no mounted workspace keeps the legacy path (instruction 4);
+    the spec's "a bio_* request that lands while the workspace is unloaded
+    creates it" therefore holds for `bio_open` only. Documented in
+    `AGENTS.md` contract 15.
+  - No live host check was run in this change (verification table row for WS-03
+    still says "live host check pending"); the acceptance checkbox for the live
+    two-object check stays open.
+- Remaining: live host check (two `bio_open`s → two MolStudio tabs behind one
+  sidebar tab; close one, close the sidebar tab, `bio_open` again → recreated).
+- Next action: run the live check, then close the spec.
 
 ## Completion summary
 

@@ -10,9 +10,9 @@
 
 - PDB / mmCIF / Binary CIF、MRC 密度图、小分子，以及 Chimera `.cmm` 标记（可与密度图叠图）
 - 工具栏里的 **Metrics**（Q-score / map-model CC / DockQ / 半图 FSC / pLDDT）、**Align**（结构叠合，含 TM-align 与 US-align）与 **Fit map**（VESPER 拟合）都由内嵌 wasm 驱动
-- 所有格式支持 `.gz`；「BioViewer」tab 浏览工作区；跟随 DSH 明暗主题与界面语言
+- 所有格式支持 `.gz`；「BioViewer」tab 浏览工作区，「BioViewer 工作台」tab 用 MolStudio 自己的标签栏同时装多个对象；跟随 DSH 明暗主题与界面语言
 - 文件被改写时**替换**重载，不叠加
-- 模型可用 `bio_open` 打开文件或数据库条目（`pdb:1cbs`、`alphafold:P00533`、`emdb:EMD-1234`）
+- 模型可用 `bio_open` 把文件或数据库条目（`pdb:1cbs`、`alphafold:P00533`、`emdb:EMD-1234`）打开成工作台里的一个新 MolStudio 标签
 
 ## 密度图加速（Wasm）
 
@@ -91,13 +91,13 @@ dsh plugin --profile web add "link:$PWD"
 
 ## 使用
 
-侧边栏 `+` 菜单打开「BioViewer」，或从文件树 / 聊天链接打开受支持的文件。`.gz` 与未压缩文件用法相同。
+侧边栏 `+` 菜单打开「BioViewer」浏览工作区，或打开「BioViewer 工作台」——它仍然只有一个侧边栏 tab，里面是 MolStudio 自己的标签栏，可同时放多个结构、密度图与标记，关掉工作台 tab 就一起释放。从文件树 / 聊天链接点击受支持的文件仍按原来的方式开独立 tab（文件被改写时按标签替换重载）；要把文件送进工作台，在文件树上打开该文件的行菜单，选「在 BioViewer 工作台中打开」。`.gz` 与未压缩文件用法相同。
 
 ## Agent 打开与分析
 
-`bio_open` 的 `target` 是路径或 `pdb:` / `alphafold:` / `emdb:` 条目，打开**新**标签。`bio_add` 用同样的 `target` 把对象叠进当前 BioViewer（密度图叠结构、标记叠密度图、再开一个 PDB）。没有已打开的 viewer 时 `bio_add` 会先创建一个。`title` 可选。`delivered: true` 表示已到达客户端；`false` 表示侧边栏未挂载、已排队。不支持的扩展名会被拒绝，并列出可支持格式。
+`bio_open` 的 `target` 是路径或 `pdb:` / `alphafold:` / `emdb:` 条目，在「BioViewer 工作台」里打开一个**新的 MolStudio 标签**（工作台还没打开时会先打开那个侧边栏 tab）；对象以画布标签出现，也就是 `bio_measure` 用的标签。`bio_add` 用同样的 `target` 把对象叠进工作台的**当前**标签（密度图叠结构、标记叠密度图、再开一个 PDB）。没有挂载工作台时，两者回退到原来的 per-file viewer（文件 tab 或隐藏的结构 tab）。`title` 可选。`delivered: true` 表示已到达客户端；`false` 表示侧边栏未挂载、已排队。不支持的扩展名会被拒绝，并列出可支持格式。
 
-`bio_measure` 读取当前画布上已打开的对象并**只返回数字**，不改动视图，也不打开任何东西。`metric` 决定需要哪些对象：`qscore` / `cc` 要一个结构和一张密度图，`dockq` 要参考结构和移动结构，`fsc` 要两张半图，`geometry` / `prediction` 只要一个结构。`labels` 按画布标签匹配，标签未知或类型不符会返回 `unknown-label` / `wrong-kind`。例：`bio_measure({ metric: "qscore", labels: ["1abc.pdb", "map.mrc"] })` 返回 Q-score 与原子包含率，`metric: "cc"` 返回 CC_mask / CC_box / CC_peaks 等，`bio_measure({ metric: "geometry", labels: ["1abc.pdb"] })` 返回 clashscore、Ramachandran 与 MolProbity。
+`bio_measure` 读取工作台当前标签（没有工作台时退回最近打开的文件 tab）上已打开的对象并**只返回数字**，不改动视图，也不打开任何东西。`metric` 决定需要哪些对象：`qscore` / `cc` 要一个结构和一张密度图，`dockq` 要参考结构和移动结构，`fsc` 要两张半图，`geometry` / `prediction` 只要一个结构。`labels` 按画布标签匹配，标签未知或类型不符会返回 `unknown-label` / `wrong-kind`。例：`bio_measure({ metric: "qscore", labels: ["1abc.pdb", "map.mrc"] })` 返回 Q-score 与原子包含率，`metric: "cc"` 返回 CC_mask / CC_box / CC_peaks 等，`bio_measure({ metric: "geometry", labels: ["1abc.pdb"] })` 返回 clashscore、Ramachandran 与 MolProbity。
 
 `bio_align` 把 `mobiles` 逐个叠合到 `reference` 上，`method` 可选 `us-align`（默认）/ `tm-align` / `sequence`，返回每个移动结构的 RMSD、TM-score 与对齐残基数。例：`bio_align({ reference: "1abc.pdb", mobiles: ["2xyz.pdb"] })`。`bio_measure` 只读；`bio_align` 会把叠合变换应用到画布（与工具栏的 superpose 一致），但不新建对象。两者都受 60 秒预算限制，超时、没有客户端或引擎失败都会以带错误码的单行消息返回。
 

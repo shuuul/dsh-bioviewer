@@ -271,6 +271,7 @@ describe("C2 client bundle registration handoff", () => {
     const { surface } = materializeBundle();
     const tabs: Array<{ id: string; hidden?: boolean; createTab?: unknown }> = [];
     const viewers: Array<{ id: string; exts?: readonly string[] }> = [];
+    const fileActions: Array<{ id: string; row?: boolean }> = [];
     const sidebar = {
       registerTab: (descriptor: { id: string; hidden?: boolean; createTab?: unknown }) => {
         tabs.push(descriptor);
@@ -278,6 +279,10 @@ describe("C2 client bundle registration handoff", () => {
       },
       registerFileViewer: (descriptor: { id: string; exts?: readonly string[] }) => {
         viewers.push(descriptor);
+        return () => {};
+      },
+      registerFileAction: (descriptor: { id: string; row?: boolean }) => {
+        fileActions.push(descriptor);
         return () => {};
       },
       hostRouteUrl: (route: string) => `/sidebar/${route}`,
@@ -301,15 +306,19 @@ describe("C2 client bundle registration handoff", () => {
 
     (surface.apply as (c: unknown) => void)(ctx);
     const ids = [...tabs, ...viewers].map((descriptor) => descriptor.id);
-    console.log(`[C2] built apply(): ${tabs.length} tabs, ${viewers.length} viewers -> ${ids.join(", ")}`);
-    // Two tab types since the agent-open delta: the browser and the hidden
-    // structure tab an agent-opened database entry lands in.
+    console.log(
+      `[C2] built apply(): ${tabs.length} tabs, ${viewers.length} viewers, ${fileActions.length} file actions -> ${ids.join(", ")}`,
+    );
+    // Three tab types: the browser, the hidden structure tab an agent-opened
+    // database entry falls back to, and the one MolStudio workspace surface.
     expect(tabs.map((tab) => tab.id).sort()).toEqual(
-      [`${ourPkg.name}:browser`, `${ourPkg.name}:structure`].sort(),
+      [`${ourPkg.name}:browser`, `${ourPkg.name}:structure`, `${ourPkg.name}:workspace`].sort(),
     );
     const structure = tabs.find((tab) => tab.id === `${ourPkg.name}:structure`)!;
     expect(structure.hidden).toBe(true);
     expect(typeof structure.createTab).toBe("function");
+    expect(fileActions.map((action) => action.id)).toEqual([`${ourPkg.name}:open-in-workspace`]);
+    expect(fileActions[0]?.row).toBe(false);
     expect(ids).toContain(`${ourPkg.name}:pdb`);
     expect(ids).toContain(`${ourPkg.name}:gzip`);
     expect(new Set(ids).size).toBe(ids.length);

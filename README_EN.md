@@ -15,9 +15,9 @@ stack as the [BioViewer VS Code extension](https://github.com/shuuul/bioviewer).
 
 - PDB / mmCIF / Binary CIF, MRC maps, small molecules, and Chimera `.cmm` markers (can overlay a map)
 - The toolbar's **Metrics** (Q-score / map-model CC / DockQ / half-map FSC / pLDDT), **Align** (superposition, including TM-align and US-align) and **Fit map** (VESPER fitting) are all driven by embedded wasm
-- `.gz` on every format; a "BioViewer" tab lists workspace files; follows the DSH theme and language
+- `.gz` on every format; a "BioViewer" tab lists workspace files, and the "BioViewer workspace" tab holds several objects in MolStudio's own tab bar; follows the DSH theme and language
 - Reloads **replace** the old object when the file is rewritten
-- The model can call `bio_open` for a file or a database entry (`pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234`)
+- The model can call `bio_open` to open a file or a database entry (`pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234`) as a new MolStudio tab in the workspace
 
 ## Density-map acceleration (Wasm)
 
@@ -121,20 +121,30 @@ DNA-and-protein mark as the [BioViewer VS Code extension](https://github.com/shu
 
 ## Usage
 
-Open the "BioViewer" tab from the sidebar `+` menu, or open a supported file from
-the file tree or a chat link. `.gz` files work like their uncompressed twins.
+Open the "BioViewer" tab from the sidebar `+` menu to browse workspace files, or
+open the "BioViewer workspace" tab — still a single sidebar tab, whose body is
+MolStudio's own tab bar, so several structures, maps and marker sets live side by
+side and closing that one tab disposes them all. Clicking a supported file in the
+file tree or a chat link keeps opening a per-file tab (the host reloads that
+descriptor after a successful model write); to push a file into the workspace,
+open the file's row menu and choose "Open in BioViewer workspace". `.gz` files
+work like their uncompressed twins.
 
 ## Agent opens and analysis
 
 `bio_open` takes a path or a `pdb:` / `alphafold:` / `emdb:` entry and opens a
-**new** tab. `bio_add` uses the same `target` to stack an object into the live
-BioViewer (overlay a map on a structure, draw markers on a map, load a second
-PDB). If no viewer is open, `bio_add` creates one. `title` is optional.
-`delivered: true` means it reached a client; `false` means the sidebar is not
-mounted and the request is queued. Unsupported extensions are refused with the
-supported list.
+**new MolStudio tab inside the "BioViewer workspace"** (opening that sidebar tab
+first when it is not mounted); the object appears under its canvas label, which
+is what `bio_measure` matches. `bio_add` uses the same `target` to stack an
+object into the workspace's **active** tab (overlay a map on a structure, draw
+markers on a map, load a second PDB). With no workspace mounted, both fall back
+to the per-file viewer (a file tab or the hidden structure tab). `title` is
+optional. `delivered: true` means it reached a client; `false` means the sidebar
+is not mounted and the request is queued. Unsupported extensions are refused with
+the supported list.
 
-`bio_measure` reads objects already open on the live canvas and returns
+`bio_measure` reads objects already open on the workspace's active tab (falling
+back to the newest per-file tab when no workspace is mounted) and returns
 **numbers only**; it changes nothing and opens nothing. The `metric` decides what
 it needs: `qscore` / `cc` take a structure and a density map, `dockq` takes a
 reference and a mobile structure, `fsc` takes two half maps, and `geometry` /

@@ -40,7 +40,7 @@ import {
   RequestGate,
   WorkspaceApiError,
   type BioTreeEntry,
-} from "./workspace";
+} from "./browser-tree";
 
 /** The session slice this page needs; matches the host's `SessionScope`. */
 export interface BioBrowserScope {

@@ -187,6 +187,7 @@ interface Recorder {
   ctx: unknown;
   tabs: Descriptor[];
   viewers: Descriptor[];
+  fileActions: Descriptor[];
   disposers: Array<() => void>;
   /** Live count: the fake ctx increments it after this object is built. */
   readonly effectCalls: number;
@@ -233,6 +234,7 @@ interface CtxOptions {
 function makeCtx(options: CtxOptions): Recorder {
   const tabs: Descriptor[] = [];
   const viewers: Descriptor[] = [];
+  const fileActions: Descriptor[] = [];
   const disposers: Array<() => void> = [];
   const registrationsOutsideEffect: string[] = [];
   const sidebarCalls: string[] = [];
@@ -258,6 +260,14 @@ function makeCtx(options: CtxOptions): Recorder {
       return () => {
         const at = viewers.indexOf(descriptor);
         if (at >= 0) viewers.splice(at, 1);
+      };
+    },
+    registerFileAction(descriptor: Descriptor): () => void {
+      if (!insideEffect) registrationsOutsideEffect.push(`registerFileAction(${descriptor.id})`);
+      fileActions.push(descriptor);
+      return () => {
+        const at = fileActions.indexOf(descriptor);
+        if (at >= 0) fileActions.splice(at, 1);
       };
     },
     hostRouteUrl(path: string): string {
@@ -355,6 +365,7 @@ function makeCtx(options: CtxOptions): Recorder {
     ctx: strict(base),
     tabs,
     viewers,
+    fileActions,
     disposers,
     effectLabels,
     get effectCalls() {
@@ -436,21 +447,23 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     expect(rec.injectCalls).toEqual([["betterSidebar"]]);
   });
 
-  test("apply(ctx) registers exactly the two expected tab types, with their shapes", () => {
-    // The surface grew in the agent-open delta: `browser` (the workspace file
-    // browser) plus `structure` (where an agent-opened database entry lands).
-    // This asserts the SHAPE, not just the count — the two tabs are deliberately
-    // different, and getting either wrong is a silent behavioural bug:
+  test("apply(ctx) registers exactly the three expected tab types, with their shapes", () => {
+    // The surface grew in the agent-open delta (`browser` + `structure`) and
+    // again in spec 012 (`workspace`). This asserts the SHAPE, not just the
+    // count — the tabs are deliberately different, and getting any wrong is a
+    // silent behavioural bug:
     //   - `structure` must be hidden (it is never opened from the + menu);
     //   - `structure` must declare `createTab`, because the native surface
     //     otherwise focuses an existing tab of the same type, so a second
-    //     structure would REPLACE the first instead of opening beside it.
+    //     structure would REPLACE the first instead of opening beside it;
+    //   - `workspace` must be `single` and visible: it is the one MolStudio
+    //     surface per session, opened from the + menu or by `bio_open`.
     const rec = makeCtx({ withSidebar: true });
     (clientModule.apply as (ctx: unknown) => void)(rec.ctx);
     console.log(`[C4] tabs: ${rec.tabs.map((t) => t.id).join(", ")}`);
 
     expect(rec.tabs.map((tab) => tab.id).sort()).toEqual(
-      [`${pkg.name}:browser`, `${pkg.name}:structure`].sort(),
+      [`${pkg.name}:browser`, `${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
     );
 
     const browser = rec.tabs.find((tab) => tab.id === `${pkg.name}:browser`)!;
@@ -458,6 +471,13 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     expect(browser.single).toBe(true);
     expect(browser.order).toBe(45);
     expect(typeof browser.component).toBe("function");
+
+    const workspace = rec.tabs.find((tab) => tab.id === `${pkg.name}:workspace`)!;
+    expect(workspace.hidden).toBeUndefined();
+    expect(workspace.single).toBe(true);
+    expect(workspace.order).toBe(44);
+    expect(typeof workspace.component).toBe("function");
+    expect(typeof workspace.title).toBe("function");
 
     const structure = rec.tabs.find((tab) => tab.id === `${pkg.name}:structure`)!;
     expect(structure.hidden).toBe(true);
@@ -474,6 +494,27 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     expect(minted.every((id) => id.startsWith(`${pkg.name}:structure`))).toBe(true);
 
     expect(rec.viewers).toHaveLength(11);
+  });
+
+  test("the file action pushes bio files into the workspace and stays out of the row", () => {
+    const rec = makeCtx({ withSidebar: true });
+    (clientModule.apply as (ctx: unknown) => void)(rec.ctx);
+    expect(rec.fileActions).toHaveLength(1);
+    const action = rec.fileActions[0]!;
+    expect(action.id).toBe(`${pkg.name}:open-in-workspace`);
+    // A menu item, not a hover button on every file row.
+    expect(action.row).toBe(false);
+    expect(typeof action.icon).toBe("function");
+    expect(typeof action.run).toBe("function");
+    expect(typeof action.label).toBe("function");
+    expect((action.label as () => string)()).toBe("Open in BioViewer workspace");
+
+    const when = action.when as (row: { path: string; isDir: boolean }) => boolean;
+    expect(when({ path: "/w/1abc.pdb", isDir: false })).toBe(true);
+    // Compression is not a new format: `detectBioFile` accepts the `.gz` name.
+    expect(when({ path: "/w/1abc.pdb.gz", isDir: false })).toBe(true);
+    expect(when({ path: "/w/notes.md", isDir: false })).toBe(false);
+    expect(when({ path: "/w/data", isDir: true })).toBe(false);
   });
 
   test("every non-gz bio extension is claimed by at least one viewer", () => {
@@ -539,8 +580,12 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     (clientModule.apply as (ctx: unknown) => void)(rec.ctx);
     const tabFields = declaredFields("TabDescriptor");
     const viewerFields = declaredFields("FileViewerDescriptor");
+    const actionFields = declaredFields("FileActionDescriptor");
     for (const tab of rec.tabs) {
       expect(Object.keys(tab).filter((k) => !tabFields.includes(k))).toEqual([]);
+    }
+    for (const action of rec.fileActions) {
+      expect(Object.keys(action).filter((k) => !actionFields.includes(k))).toEqual([]);
     }
     for (const viewer of rec.viewers) {
       expect(Object.keys(viewer).filter((k) => !viewerFields.includes(k))).toEqual([]);
@@ -555,7 +600,7 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     // Every registration must happen inside an effect, or HMR leaves it behind
     // and the next activation throws "already registered" (guide §9).
     expect(rec.registrationsOutsideEffect).toEqual([]);
-    expect(rec.effectCalls).toBeGreaterThanOrEqual(rec.tabs.length + rec.viewers.length);
+    expect(rec.effectCalls).toBeGreaterThanOrEqual(rec.tabs.length + rec.viewers.length + rec.fileActions.length);
     const before = rec.tabs.length + rec.viewers.length;
     for (const dispose of rec.disposers) dispose();
     expect(rec.tabs.length + rec.viewers.length).toBe(0);
@@ -579,7 +624,7 @@ describe("C5 graceful degradation without betterSidebar", () => {
     rec.provideService();
     console.log(`[C5] after late service: ${rec.viewers.length} viewers, ${rec.tabs.length} tabs`);
     expect(rec.tabs.map((tab) => tab.id).sort()).toEqual(
-      [`${pkg.name}:browser`, `${pkg.name}:structure`].sort(),
+      [`${pkg.name}:browser`, `${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
     );
     expect(rec.viewers).toHaveLength(11);
     expect(rec.registrationsOutsideEffect).toEqual([]);
@@ -619,9 +664,10 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     console.log(`[C4] no-snapshot host: ${rec.tabs.length} tabs, ${rec.viewers.length} viewers, effects=${JSON.stringify(rec.effectLabels)}`);
     // The whole point of the guard: registration must survive the missing capability.
     expect(rec.tabs.map((tab) => tab.id).sort()).toEqual(
-      [`${pkg.name}:browser`, `${pkg.name}:structure`].sort(),
+      [`${pkg.name}:browser`, `${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
     );
     expect(rec.viewers).toHaveLength(11);
+    expect(rec.fileActions).toHaveLength(1);
     expect(rec.effectLabels).not.toContain(POLLER_EFFECT);
     expect(rec.effectLabels).not.toContain(COMMAND_EFFECT);
     // Degrading silently would be worse than not degrading at all.
@@ -634,7 +680,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     console.log(`[C4] capable host effects: ${JSON.stringify(rec.effectLabels)}`);
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
     expect(rec.effectLabels).toContain(COMMAND_EFFECT);
-    expect(rec.tabs).toHaveLength(2);
+    expect(rec.tabs).toHaveLength(3);
     expect(rec.viewers).toHaveLength(11);
     // The poller effect must be disposable like every other effect.
     for (const dispose of rec.disposers) dispose();
@@ -645,7 +691,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     const rec = makeCtx({ withSidebar: true, agentOpens: "getSnapshot-throws" });
     const warnings = captureWarnings(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx));
     console.log(`[adv] getSnapshot-throws: effects=${JSON.stringify(rec.effectLabels)}, warnings=${warnings.length}`);
-    expect(rec.tabs).toHaveLength(2);
+    expect(rec.tabs).toHaveLength(3);
     expect(rec.viewers).toHaveLength(11);
     // The poller still starts (the capability exists); the throw is caught per call.
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
@@ -659,7 +705,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     const rec = makeCtx({ withSidebar: true, agentOpens: "subscribe-throws" });
     const warnings = captureWarnings(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx));
     console.log(`[adv] subscribe-throws: effects=${JSON.stringify(rec.effectLabels)}, warnings=${warnings.length}`);
-    expect(rec.tabs).toHaveLength(2);
+    expect(rec.tabs).toHaveLength(3);
     expect(rec.viewers).toHaveLength(11);
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
     // Whatever the loop did internally, `apply` returned a usable disposer set.
@@ -673,7 +719,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     const rec = makeCtx({ withSidebar: true, agentOpens: "subscribe-returns-nonfunction" });
     const warnings = captureWarnings(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx));
     console.log(`[adv] subscribe-nonfunction: effects=${JSON.stringify(rec.effectLabels)}, warnings=${warnings.length}`);
-    expect(rec.tabs).toHaveLength(2);
+    expect(rec.tabs).toHaveLength(3);
     expect(rec.viewers).toHaveLength(11);
 
     // Disposing is where a non-function return used to bite: the loop stored
