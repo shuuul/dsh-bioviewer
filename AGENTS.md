@@ -75,7 +75,7 @@ flowchart TD
   load["load(path, scope, signal)"]
   route["GET sidebar/file?sessionId&path"]
   gunzip["gunzip() via DecompressionStream"]
-  payload["ViewerPayload (bytes | structure | markers)"]
+  payload["ViewerPayload (bytes | structure | markers | trajectory)"]
   viewer["BioViewer → &lt;Studio&gt;"]
   molstudio["MolStudio (loadStructure / loadVolume / loadPdb / loadAlphaFoldDb / loadEmdb / loadMarkers)"]
   molstar["Mol*"]
@@ -106,24 +106,28 @@ mounted. Both end at `MolStudio`.
 
 | Path | Role |
 | --- | --- |
-| `src/index.ts` | **Host half.** Owns the four model tools and their three host routes; also the loader row that makes the client half discoverable. |
+| `src/index.ts` | **Host half.** Owns the four model tools and their five host routes (`open`, `command`, `result`, `ls`, `file`); also the loader row that makes the client half discoverable. |
 | `src/host/tool.ts` | `bio_open` / `bio_add` map a target and queue it; `bio_measure` / `bio_align` queue an analysis command and await its result. |
 | `src/host/target.ts` | Pure target → `OpenRequest` mapping (no cordis, no DSH imports, so it tests alone). |
 | `src/host/registry.ts` | Per-session open queue + parked long-poll waiters (consume-once, bounded). |
 | `src/host/commands.ts` | Per-session analysis command queue + awaited results; mints ids, enforces the budget and the never-polled grace. |
 | `src/host/route.ts` | The fenced `GET /bioviewer/open`, `GET /bioviewer/command` polls and the `POST /bioviewer/result` answer. |
-| `src/client/index.tsx` | **Client half entry.** Registers the viewers, the compressed-file sniffer, the structure/workspace tabs and the "open in workspace" file action. Owns stylesheet injection and the host-route resolver. |
+| `src/client/index.tsx` | **Client half entry.** Registers the viewers (trajectory coordinates included), the compressed-file sniffer, the structure/workspace tabs and the "open in workspace" file action. Owns stylesheet injection and the host-route resolver. |
 | `src/client/agent-opens.ts` | The poll loop that receives agent opens/adds and dispatches them: workspace tab for `open`, active workspace studio for `add`, per-file fallback. |
 | `src/client/agent-commands.ts` | The command poll loop: resolves labels against the live studio, calls MolStudio and posts the numbers back. |
 | `src/client/studios.ts` | Live per-file `MolStudio` registry so `bio_add` can stack into the current file tab. |
 | `src/client/workspace.tsx` | `BioWorkspace`: the body of the single sidebar tab, one `<StudioWorkspace>` per session with the engine/theme/locale wiring and the registry callbacks. |
 | `src/client/workspaces.ts` | Per-session registry of the live workspace: add a MolStudio tab, follow the active studio, wait (bounded) for the tab to mount; `commandStudioFor` prefers it over the per-file registry. |
 | `src/client/transport.ts` | Prefix-safe URL resolution for this plugin's own host routes. |
-| `src/shared/formats.ts` | Pure format table + `detectBioFile` / `isBioFile`. Zero imports. |
+| `src/host/fs-route.ts` | The fenced `GET bioviewer/ls` (one directory level) and `GET bioviewer/file` (bounded bytes) on `ctx.fs`, i.e. the host side of the file provider. |
+| `src/client/file-provider.ts` | `HostFileProvider` adapter over those two routes, handed to `<Studio fileProvider>` and `<StudioWorkspace fileProvider>`. |
+| `src/client/trajectory.ts` | `pairTrajectoryPayload`: coordinate file + sibling topology, shared by the file viewer and an agent open. |
+| `src/client/paths.ts` | `baseName` / `parentDirOf`, separator-agnostic (Windows drive paths arrive with backslashes). |
+| `src/shared/formats.ts` | Pure format table + `detectBioFile` / `isBioFile`. Zero imports. Trajectory coordinates are a table kind of their own (`xtc`, `trr`, `dcd`, `nc`/`nctraj`/`ncdf`, `lammpstrj`); a topology (`.psf`/`.prmtop`/`.top`) is deliberately *not* a viewer format. |
 | `src/shared/opens.ts` | The agent-open wire contract (`OpenRequest`, `parseOpenTarget`, …). Shared by both halves. |
 | `src/shared/commands.ts` | The analysis wire contract (command/result envelopes, metric requirements, parsers). No DOM, no cordis. |
 | `src/client/bytes.ts` | Fetches raw bytes from the host media route and gunzips them. |
-| `src/client/load.ts` | `loadIntoStudio`: routes a payload to `loadStructure`/`loadVolume`/`loadPdb`/…/`loadMarkers`, and replaces a same-label object instead of stacking a duplicate. |
+| `src/client/load.ts` | `loadIntoStudio`: routes a payload to `loadStructure`/`loadVolume`/`loadPdb`/…/`loadMarkers`/`loadTrajectory`, and replaces a same-label object instead of stacking a duplicate. |
 | `src/client/studio.tsx` | `BioViewer`: renderer of an already-fetched payload; registers its studio so `bio_add` can stack further objects. |
 | `src/client/cmm.ts` | Pure, DOM-free `.cmm` parser producing `@molstudio/core`'s `MarkerSet[]`. |
 | `src/client/file-view.tsx` | The viewer's leaf components (`BioFileView`, `StructureTabView`, `BioNotice`). Every payload carries a `kind`, so there is one render path. |
@@ -272,13 +276,19 @@ These were read out of the installed `dsh-better-sidebar` and
     real ordering (`inject: "now" | "manual" | "never"`) and pins the dep list.
     Only a live `dsh --profile web` run caught this, so re-run the host check in
     "Verifying on a real host" below after touching `src/index.ts`.
+    `ctx.fs` follows the opposite rule on purpose: `registerFsRoutes` sits in the
+    same effect as the other routes but reads the service **per request**, so a
+    composition that mounts no filesystem backend still boots the plugin and only
+    the two file routes answer an error. Do not add `"fs"` to the `inject` list —
+    that would gate the whole host half (tools and open route included) on a
+    backend the viewer does not need.
 
 12. **Marker models are drawn by `@molstudio/core`, not by us — and that needs
     0.1.4.** Mol\* 5.13 genuinely has no public shape builder (`plugin.builders`
     is only `data`, `structure`, `preset`), so this plugin cannot build the shape
     node itself. MolStudio can: `MolStudio.loadMarkers(set)` adds a set as one
     object, and `setMarkerColor` / `setMarkerSize` drive its display. **This API
-    does not exist in 0.1.3** — markers need ≥ 0.1.4 and the repo pins `^0.3.5` (the wasm
+    does not exist in 0.1.3** — markers need ≥ 0.1.4 and the repo pins `^0.3.6` (the wasm
     wiring below needs 0.1.6+); lowering the pin silently turns every marker model
     back into an error and disables the wasm engines. `src/client/cmm.ts` therefore
     only has to produce `MarkerSet[]`; `loadIntoStudio` hands each set to
@@ -292,7 +302,7 @@ These were read out of the installed `dsh-better-sidebar` and
     clamps colours to `#rrggbb`), so the parser stays the only place that needs
     to know the rule.
 
-13. **Every wasm engine is embedded, never routed.** `@molstudio/core` 0.3.5
+13. **Every wasm engine is embedded, never routed.** `@molstudio/core` 0.3.6
     ships four engines, and each builds its wasm module **and** its worker from
     `import.meta.url`:
     - **surface** — `molstudio-wasm-engine.wasm` (674,683 B): marching-cubes
@@ -399,6 +409,37 @@ These were read out of the installed `dsh-better-sidebar` and
     tab's `<Studio>` gets `studioOptions={STUDIO_OPTIONS}` (contract 13), so an
     agent-opened tab has the same embedded wasm as a per-file viewer.
 
+16. **A trajectory is a pair, and both entry points must pair it.**
+    `MolStudio.loadTrajectory({ model, coordinates })` needs a topology
+    (`.psf` / `.prmtop` / `.top`) or any structure format, *plus* the coordinate
+    stream (`xtc`, `trr`, `dcd`, `nctraj`, `lammpstrj`). No surface in DSH ever
+    hands a viewer two files, and a directory is not a file at all, so
+    `src/client/trajectory.ts` lists the clicked file's own directory through the
+    file provider and lets `@molstudio/core`'s `pairTrajectoryFiles` decide:
+    **exact stem match first** (then `formatPriority`: topology > `gro` /
+    `lammps_data` > the rest), then the longest common prefix ≥ 2 characters,
+    then the single leftover model/coordinate pair. Three things must stay true:
+    - **Both callers use it.** The file-tree viewer and `bio_open` reach the pair
+      through the same `pairTrajectoryPayload`; wiring only the descriptor path
+      leaves the model with a "pair it with a topology" error for a file the
+      toolbar can open, which is exactly the bug that shipped once.
+    - **Nothing pairs = a named error.** The message has to list `.psf`,
+      `.prmtop`, `.top`, `.gro`, `.pdb`, because "no object appeared" is
+      indistinguishable from a broken viewer. Do not fall back to loading the
+      coordinate file alone.
+    - **Binary stays bytes.** Text coordinates/formats are decoded; `xtc`/`trr`/
+      `dcd`/`nctraj` are passed as `Uint8Array`. Decoding an XTC corrupts it.
+    The pair needs two host capabilities, so they are injected rather than
+    imported: `GET bioviewer/ls` (one directory level) and the byte route. Both
+    live in `src/host/fs-route.ts` on **DSH's own `ctx.fs`** — not `node:fs` —
+    so the same code works on a sandboxed or remote backend, and
+    `src/client/file-provider.ts` adapts them to MolStudio's `HostFileProvider`,
+    which is what makes the workspace `+` menu's file browser and "Load
+    trajectory" dialog work at all (`<Studio>` passes
+    `fileProvider ? openFileBrowser : undefined` into its add menu). A host
+    without `ctx.fs` answers those two routes with an error; the viewers keep
+    working because they read through better-sidebar's route.
+
 ## DSH version coupling
 
 The repo targets **DSH 0.2.2-rc.5**, the runtime inside the desktop app:
@@ -495,6 +536,10 @@ Then, with the token exchanged for a cookie:
 | `GET /bioviewer/command?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"command":null}}` |
 | `POST /bioviewer/result` (no cookie) | **403** with our JSON body |
 | `POST /bioviewer/result` (cookie, malformed body) | `400` `bad-request` |
+| `GET /bioviewer/ls?sessionId=x&path=<dir>` (cookie) | `200` one directory level; **a 404 means the `ctx.fs` routes never registered** |
+| `GET /bioviewer/ls?sessionId=x` (cookie, no path) | resolves the session cwd |
+| `GET /bioviewer/file?sessionId=x&path=<file>` (cookie) | the file's bytes, `maxBytes`-bounded |
+| `GET /bioviewer/file?sessionId=x&path=<outside the workspace>` | an error envelope, never a silent empty body |
 
 Kill the job afterwards, delete the temp home, and confirm the user's own GUI is
 untouched. Booting a *replacement* server for the user's GUI is never the goal —
