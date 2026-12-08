@@ -179,6 +179,25 @@ Not in scope:
   sidebar tab; close one, close the sidebar tab, `bio_open` again → recreated).
 - Next action: run the live check, then close the spec.
 
+### 2026-12-08 — coordinator — review
+
+- Changed: reviewed the full diff (`workspace.tsx`, `workspaces.ts`,
+  `agent-opens.ts`, `index.tsx`, the `browser-tree.ts` rename, the new tests);
+  re-ran `bun run verify:fast` → 500 pass / 0 fail, 27 files, lint 0 warnings,
+  host 24.1 KiB, client 6867.7 KiB. Committed as `9aab5a5`.
+- Evidence: the seeded-tab rule and the `openTab()`-only-queues race are both
+  pinned by `tests/workspace.test.ts`; the fallback path by
+  `tests/agent-opens.test.ts`.
+- Remaining: the live acceptance item (two agent opens → one sidebar tab with
+  two MolStudio tabs; close the sidebar tab, then `bio_open` recreates it) is
+  **not** done. The running desktop host still serves the pre-012
+  `lib/index.js` (`GET /bioviewer/command` → 404 while `/bioviewer/open` →
+  `403` with our JSON), so the new host routes are not mounted there, and the
+  app's CLI is not on `PATH`.
+- Next action: restart the host (or run the throwaway `dsh --profile web`
+  probe), then close WS-03 and this spec; spec 011's round-trip probe should ride
+  the same restart.
+
 ## Completion summary
 
 Filled when the workstreams close; this spec is Active.
