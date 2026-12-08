@@ -1,0 +1,339 @@
+/**
+ * The wire contract for **agent analysis commands**.
+ *
+ * `bio_open` / `bio_add` are one-way: the host queues an `OpenRequest` and the
+ * sidebar long-polls it. `bio_measure` / `bio_align` need an answer, so they use
+ * the same transport shape in both directions: the tool parks a request on
+ * `GET /bioviewer/command`, the client executes it against the live MolStudio
+ * and POSTs a {@link CommandResult} back to `POST /bioviewer/result`.
+ *
+ * This module is the whole contract: a discriminated command envelope, the
+ * result envelope with its error codes, and pure parse helpers. It is
+ * deliberately dependency-free (no DOM, no cordis, no `@molstudio/core`) so the
+ * host half, the client half and the tests all import the same definitions
+ * instead of three approximations of them.
+ *
+ * Objects are addressed by **label** on the wire: labels are what the open
+ * tools report back to the model, while Mol* ids are per-client and mean
+ * nothing across the boundary.
+ *
+ * @module dsh-bioviewer/shared/commands
+ */
+
+/** The two questions the agent can ask the live studio. */
+export const COMMAND_KINDS = ["measure", "align"] as const;
+export type CommandKind = (typeof COMMAND_KINDS)[number];
+
+/** Every metric `bio_measure` accepts. */
+export const MEASURE_METRICS = [
+  "qscore",
+  "cc",
+  "dockq",
+  "fsc",
+  "geometry",
+  "prediction",
+] as const;
+export type MeasureMetric = (typeof MEASURE_METRICS)[number];
+
+/** The superposition methods `MolStudio.superposeStructures` accepts. */
+export const ALIGN_METHODS = ["us-align", "tm-align", "sequence"] as const;
+export type AlignMethod = (typeof ALIGN_METHODS)[number];
+
+/** The object kinds a metric needs, in the order its labels are given. */
+export type CommandObjectKind = "structure" | "volume";
+
+/** How one metric's labels are interpreted. */
+export interface MeasureRequirement {
+  /** The kind each positional label must resolve to. */
+  readonly kinds: readonly CommandObjectKind[];
+  /** The role name reported back for each label (`"structure"`, `"halfMap1"`, …). */
+  readonly roles: readonly string[];
+}
+
+/**
+ * The single source of truth for metric arity and object kinds.
+ *
+ * The host uses it to reject an impossible call before parking anything; the
+ * client uses it to resolve labels to the right kind and to explain a mismatch.
+ * Both halves therefore agree on what `qscore` means without restating it.
+ */
+export const MEASURE_REQUIREMENTS: Readonly<Record<MeasureMetric, MeasureRequirement>> = {
+  qscore: { kinds: ["structure", "volume"], roles: ["structure", "volume"] },
+  cc: { kinds: ["structure", "volume"], roles: ["structure", "volume"] },
+  dockq: { kinds: ["structure", "structure"], roles: ["reference", "mobile"] },
+  fsc: { kinds: ["volume", "volume"], roles: ["halfMap1", "halfMap2"] },
+  geometry: { kinds: ["structure"], roles: ["structure"] },
+  prediction: { kinds: ["structure"], roles: ["structure"] },
+};
+
+/** The object kinds that must be distinct for a metric (same-kind roles). */
+export function metricNeedsDistinctLabels(metric: MeasureMetric): boolean {
+  const kinds = MEASURE_REQUIREMENTS[metric].kinds;
+  return kinds.length > 1 && new Set(kinds).size === 1;
+}
+
+/** Ask the studio for one metric. */
+export interface MeasureCommand {
+  readonly kind: "measure";
+  /** Request id minted by the host; echoed on the result. */
+  readonly id: string;
+  readonly metric: MeasureMetric;
+  /** Labels in the order {@link MEASURE_REQUIREMENTS} declares. */
+  readonly labels: readonly string[];
+}
+
+/** Ask the studio to superpose one or more mobile structures onto a reference. */
+export interface AlignCommand {
+  readonly kind: "align";
+  readonly id: string;
+  readonly reference: string;
+  readonly mobiles: readonly string[];
+  /** Defaults to `us-align` on the host side. */
+  readonly method?: AlignMethod;
+}
+
+export type StudioCommand = MeasureCommand | AlignCommand;
+
+/** A command before the host mints its request id. */
+export type CommandDraft =
+  | Omit<MeasureCommand, "id">
+  | Omit<AlignCommand, "id">;
+
+/** Attach the host-minted id to a draft. */
+export function withCommandId(draft: CommandDraft, id: string): StudioCommand {
+  return { ...draft, id } as StudioCommand;
+}
+
+/**
+ * Why a command could not be answered.
+ *
+ * The first five are the failure modes the tools must report deterministically;
+ * the rest distinguish a cancelled call, an unloaded plugin, a full queue and a
+ * half that is too old to know a method.
+ */
+export const COMMAND_ERROR_CODES = [
+  "no-client",
+  "timeout",
+  "unknown-label",
+  "wrong-kind",
+  "ambiguous-label",
+  "engine-error",
+  "bad-request",
+  "aborted",
+  "busy",
+  "unsupported",
+] as const;
+export type CommandErrorCode = (typeof COMMAND_ERROR_CODES)[number];
+
+export interface CommandError {
+  readonly code: CommandErrorCode;
+  readonly message: string;
+}
+
+/** A lossless JSON value, so a payload can cross the wire unchanged. */
+export type CommandJson =
+  | string
+  | number
+  | boolean
+  | null
+  | CommandJson[]
+  | { [key: string]: CommandJson };
+
+/** The engine numbers, as a plain JSON object the model can read. */
+export type CommandPayload = { readonly [key: string]: CommandJson };
+
+/** A successful result: the request id plus the engine's payload. */
+export interface CommandSuccess {
+  readonly id: string;
+  readonly ok: true;
+  readonly payload: CommandPayload;
+}
+
+/** A failed result: the request id plus a machine-readable code and a sentence. */
+export interface CommandFailure {
+  readonly id: string;
+  readonly ok: false;
+  readonly error: CommandError;
+}
+
+export type CommandResult = CommandSuccess | CommandFailure;
+
+/** The body of the result POST; the session fences results to their owner. */
+export interface CommandSubmission {
+  readonly sessionId: string;
+  readonly result: CommandResult;
+}
+
+/** Build a successful envelope. */
+export function commandSuccess(id: string, payload: CommandPayload): CommandSuccess {
+  return { id, ok: true, payload };
+}
+
+/** Build a failed envelope. */
+export function commandFailure(id: string, code: CommandErrorCode, message: string): CommandFailure {
+  return { id, ok: false, error: { code, message } };
+}
+
+/** Whether a value is one of the declared metrics. */
+export function isMeasureMetric(value: unknown): value is MeasureMetric {
+  return typeof value === "string" && (MEASURE_METRICS as readonly string[]).includes(value);
+}
+
+/** Whether a value is one of the declared alignment methods. */
+export function isAlignMethod(value: unknown): value is AlignMethod {
+  return typeof value === "string" && (ALIGN_METHODS as readonly string[]).includes(value);
+}
+
+/** Whether a value is one of the declared error codes. */
+export function isCommandErrorCode(value: unknown): value is CommandErrorCode {
+  return typeof value === "string" && (COMMAND_ERROR_CODES as readonly string[]).includes(value);
+}
+
+/** Cap on labels per command. A measure metric needs at most two; eight mobiles
+ *  is already far beyond anything a superposition call should ask for. */
+export const MAX_COMMAND_LABELS = 8;
+
+/**
+ * Validate one lossless JSON value.
+ *
+ * The recursion is bounded because the body arrives from the browser (via the
+ * fenced result route): a pathological payload must be rejected as bad input,
+ * not overflow the stack. The node budget does the same for a wide object.
+ */
+function isCommandJson(value: unknown, depth = 0, budget = { nodes: 0 }): value is CommandJson {
+  budget.nodes += 1;
+  if (budget.nodes > 20_000 || depth > 12) return false;
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) {
+    return value.every((item) => isCommandJson(item, depth + 1, budget));
+  }
+  if (typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!isCommandJson(record[key], depth + 1, budget)) return false;
+  }
+  return true;
+}
+
+/** Whether a value is a plain JSON object suitable for a result payload. */
+export function isCommandPayload(value: unknown): value is CommandPayload {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  return isCommandJson(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+/** Whether every label names a different object, ignoring case. */
+export function labelsAreDistinct(labels: readonly string[]): boolean {
+  return new Set(labels.map((label) => label.toLowerCase())).size === labels.length;
+}
+
+function isLabelList(value: unknown, min: number): value is readonly string[] {
+  return (
+    Array.isArray(value)
+    && value.length >= min
+    && value.length <= MAX_COMMAND_LABELS
+    && value.every(isNonEmptyString)
+  );
+}
+
+/**
+ * Validate a command that arrived over the wire.
+ *
+ * @returns the command, or `undefined` when any field is missing or malformed.
+ * A malformed command is a version skew between the two halves, so the caller
+ * drops it rather than throwing its poll loop into a retry storm.
+ */
+export function parseCommand(value: unknown): StudioCommand | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (!isNonEmptyString(candidate["id"])) return undefined;
+  if (candidate["kind"] === "measure") {
+    if (!isMeasureMetric(candidate["metric"])) return undefined;
+    const requirement = MEASURE_REQUIREMENTS[candidate["metric"]];
+    // The count is fixed by the metric; accepting "at least one" would make the
+    // client guess which label plays which role.
+    if (!isLabelList(candidate["labels"], requirement.kinds.length)) return undefined;
+    if ((candidate["labels"] as readonly string[]).length !== requirement.kinds.length) return undefined;
+    if (
+      metricNeedsDistinctLabels(candidate["metric"])
+      && !labelsAreDistinct(candidate["labels"] as readonly string[])
+    ) {
+      return undefined;
+    }
+    return {
+      kind: "measure",
+      id: candidate["id"],
+      metric: candidate["metric"],
+      labels: [...(candidate["labels"] as readonly string[])],
+    };
+  }
+  if (candidate["kind"] === "align") {
+    const reference = candidate["reference"];
+    if (!isNonEmptyString(reference)) return undefined;
+    const method = candidate["method"];
+    if (method !== undefined && !isAlignMethod(method)) return undefined;
+    if (!isLabelList(candidate["mobiles"], 1)) return undefined;
+    const mobiles = candidate["mobiles"];
+    // Superposing a structure onto itself is never what the caller meant, and
+    // the engine would report a meaningless zero RMSD for it.
+    if (
+      mobiles.some((label) => label.toLowerCase() === reference.toLowerCase())
+      || !labelsAreDistinct(mobiles)
+    ) {
+      return undefined;
+    }
+    return {
+      kind: "align",
+      id: candidate["id"],
+      reference,
+      mobiles: [...mobiles],
+      ...(method === undefined ? {} : { method }),
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Validate a result envelope.
+ *
+ * @returns the result, or `undefined` when the shape is not ours. An invalid
+ * result is not delivered to the waiting tool; the caller answers
+ * `accepted: false` and the tool times out with a deterministic error.
+ */
+export function parseCommandResult(value: unknown): CommandResult | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (!isNonEmptyString(candidate["id"])) return undefined;
+  if (candidate["ok"] === true) {
+    if (!isCommandPayload(candidate["payload"])) return undefined;
+    return { id: candidate["id"], ok: true, payload: candidate["payload"] };
+  }
+  if (candidate["ok"] === false) {
+    const error = candidate["error"];
+    if (typeof error !== "object" || error === null) return undefined;
+    const fields = error as Record<string, unknown>;
+    if (!isCommandErrorCode(fields["code"]) || !isNonEmptyString(fields["message"])) return undefined;
+    return { id: candidate["id"], ok: false, error: { code: fields["code"], message: fields["message"] } };
+  }
+  return undefined;
+}
+
+/**
+ * Validate the body of `POST /bioviewer/result`.
+ *
+ * The session id is validated alongside the result because a result is only
+ * meaningful for the session whose command it answers; the route uses it to
+ * refuse a cross-session post instead of resolving someone else's tool call.
+ */
+export function parseCommandSubmission(value: unknown): CommandSubmission | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (!isNonEmptyString(candidate["sessionId"])) return undefined;
+  const result = parseCommandResult(candidate["result"]);
+  if (result === undefined) return undefined;
+  return { sessionId: candidate["sessionId"], result };
+}

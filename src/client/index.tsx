@@ -31,6 +31,7 @@ import studioStyles from "@molstudio/react/styles.css";
 import noticeStyles from "./notices.css";
 
 import { BIO_FORMATS, detectBioFile, type BioFormat } from "../shared/formats";
+import { startAgentCommands } from "./agent-commands";
 import { startAgentOpens, STRUCTURE_TAB_ID } from "./agent-opens";
 import { fetchBioBytes } from "./bytes";
 import { BioBrowser } from "./browser";
@@ -40,6 +41,7 @@ import { BioFileView, StructureTabView } from "./file-view";
 import { BioViewerMarkIcon } from "./icons";
 import { activeLocale } from "./locale";
 import type { BioViewerPayload, MarkersPayload, ViewerPayload } from "./payload";
+import { latestStudio } from "./studios";
 
 /**
  * No hard service dependency: better-sidebar is an *optional* peer, so the
@@ -305,7 +307,7 @@ function registerAll(ctx: Context): void {
     typeof ctx.betterSidebar.subscribeState !== "function"
   ) {
     console.warn(
-      "[dsh-bioviewer] this better-sidebar does not expose the sidebar snapshot; agent-triggered opens are disabled",
+      "[dsh-bioviewer] this better-sidebar does not expose the sidebar snapshot; agent-triggered tools are disabled",
     );
     return;
   }
@@ -326,6 +328,23 @@ function registerAll(ctx: Context): void {
         },
       }),
     "dsh-bioviewer: agent opens",
+  );
+
+  // Receive `bio_measure` / `bio_align` commands from the host half and post
+  // their numbers back. Same long poll as the open loop plus a result POST; the
+  // labels are resolved against the most recently registered studio, so a
+  // command measures what the user currently has on screen.
+  ctx.effect(
+    () =>
+      startAgentCommands({
+        getSessionId: () => ctx.betterSidebar.getSnapshot().sessionId,
+        subscribeSession: (listener) => ctx.betterSidebar.subscribeState(listener),
+        getStudio: (sessionId) => latestStudio(sessionId)?.studio,
+        onError: (error) => {
+          console.warn("[dsh-bioviewer] the agent-command poll failed", error);
+        },
+      }),
+    "dsh-bioviewer: agent commands",
   );
 }
 

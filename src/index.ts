@@ -9,23 +9,27 @@
  * - the loader mounts the plugin through it (`package.json#main`), and it is
  *   that loader row which makes the client half discoverable through
  *   `package.json#dsh.client`;
- * - it owns **agent-triggered viewing**. The model calls `bio_open` / `bio_add`
- *   (`./host/tool.ts`), the request is queued per session
+ * - it owns **agent-triggered viewing and analysis**. The model calls
+ *   `bio_open` / `bio_add` (`./host/tool.ts`), the request is queued per session
  *   (`./host/registry.ts`), and the sidebar long-polls it back from
- *   `GET /bioviewer/open` (`./host/route.ts`). `ctx.sidebarRight` is a
- *   client-only service — its host half contributes nothing to the host tree —
- *   so a host route plus a tool is the only way to push an open into the
- *   sidebar at all.
+ *   `GET /bioviewer/open` (`./host/route.ts`). `bio_measure` / `bio_align` use
+ *   the round trip instead: the command is queued (`./host/commands.ts`), the
+ *   client polls `GET /bioviewer/command`, and its answer arrives on
+ *   `POST /bioviewer/result`. `ctx.sidebarRight` is a client-only service — its
+ *   host half contributes nothing to the host tree — so a host route plus a
+ *   tool is the only way to reach the sidebar at all.
  *
- * Both registrations sit inside one `ctx.effect`, so unloading the plugin
- * releases the route and the tool and settles every in-flight poll.
+ * Every registration sits inside one `ctx.effect`, so unloading the plugin
+ * releases the routes and the tools and settles every in-flight poll and
+ * pending analysis.
  *
  * @module dsh-bioviewer
  */
 import type { Context } from "@deepseek-ai/cordis";
+import { CommandRegistry } from "./host/commands";
 import { OpenRegistry } from "./host/registry";
-import { registerOpenRoute } from "./host/route";
-import { registerViewerTools } from "./host/tool";
+import { registerCommandRoutes, registerOpenRoute } from "./host/route";
+import { registerAnalysisTools, registerViewerTools } from "./host/tool";
 
 /** Cordis plugin name, shown in loader diagnostics. */
 export const name = "dsh-bioviewer";
@@ -55,26 +59,32 @@ export function apply(ctx: Context): void {
   // waits for the services on a child fiber instead — registration happens the
   // moment both exist, the UI half is still not gated on them (a static
   // `inject` would have blocked the whole plugin), and a host that never
-  // provides them simply never registers the tool or the route.
+  // provides them simply never registers the tools or the routes.
   ctx.inject(["webServer", "tools"], (scoped) => {
     scoped.effect(() => {
-      const registry = new OpenRegistry();
+      const opens = new OpenRegistry();
+      const commands = new CommandRegistry();
       const disposers: Array<() => void> = [
-        registerViewerTools(scoped, registry),
-        registerOpenRoute(scoped, registry),
+        registerViewerTools(scoped, opens),
+        registerAnalysisTools(scoped, commands),
+        registerOpenRoute(scoped, opens),
+        registerCommandRoutes(scoped, commands),
       ];
 
       let disposed = false;
       return () => {
         if (disposed) return;
         disposed = true;
-        // Route first, then the tool: stop admitting new polls before the queue
-        // they would park on is released.
+        // Routes first, then the tools: stop admitting new polls before the
+        // queues they would park on are released.
         for (const dispose of disposers.reverse()) dispose();
-        registry.dispose();
+        commands.dispose();
+        opens.dispose();
       };
-    }, "dsh-bioviewer: viewer tools and open route");
+    }, "dsh-bioviewer: viewer and analysis tools, open and command routes");
   });
 
-  ctx.logger.info("[dsh-bioviewer] mounted; bio_open / bio_add and the open route register once the host services are up");
+  ctx.logger.info(
+    "[dsh-bioviewer] mounted; bio_open / bio_add / bio_measure / bio_align and their routes register once the host services are up",
+  );
 }

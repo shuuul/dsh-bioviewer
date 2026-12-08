@@ -85,8 +85,15 @@ flowchart TD
   registry["src/host/registry.ts (per-session queue)"]
   poll["src/client/agent-opens.ts long-polls GET bioviewer/open"]
 
+  analysis["model calls bio_measure / bio_align"]
+  commands["src/host/commands.ts (per-session request + waiter)"]
+  commandRoute["GET bioviewer/command · POST bioviewer/result"]
+  executor["src/client/agent-commands.ts (resolve labels, call MolStudio)"]
+
   user --> sidebar --> matcher --> descriptor --> load --> route --> gunzip --> payload --> viewer --> molstudio --> molstar
   model --> tool --> registry --> poll --> viewer
+  analysis --> commands --> commandRoute --> executor --> molstudio
+  executor --> commandRoute
 ```
 
 Note the two independent entry points into the same viewer: a user clicking a
@@ -97,17 +104,20 @@ end at `BioViewer`.
 
 | Path | Role |
 | --- | --- |
-| `src/index.ts` | **Host half.** Owns the `bio_open` / `bio_add` tools and their long-poll route; also the loader row that makes the client half discoverable. |
-| `src/host/tool.ts` | `bio_open` and `bio_add`: resolve the calling session and cwd, map the target, queue it. |
+| `src/index.ts` | **Host half.** Owns the four model tools and their three host routes; also the loader row that makes the client half discoverable. |
+| `src/host/tool.ts` | `bio_open` / `bio_add` map a target and queue it; `bio_measure` / `bio_align` queue an analysis command and await its result. |
 | `src/host/target.ts` | Pure target → `OpenRequest` mapping (no cordis, no DSH imports, so it tests alone). |
 | `src/host/registry.ts` | Per-session open queue + parked long-poll waiters (consume-once, bounded). |
-| `src/host/route.ts` | The fenced `GET /bioviewer/open` long poll. |
+| `src/host/commands.ts` | Per-session analysis command queue + awaited results; mints ids, enforces the budget and the never-polled grace. |
+| `src/host/route.ts` | The fenced `GET /bioviewer/open`, `GET /bioviewer/command` polls and the `POST /bioviewer/result` answer. |
 | `src/client/index.tsx` | **Client half entry.** Registers the viewers, the compressed-file sniffer and both tabs. Owns stylesheet injection and the host-route resolver. |
 | `src/client/agent-opens.ts` | The poll loop that receives agent opens/adds and dispatches them. |
+| `src/client/agent-commands.ts` | The command poll loop: resolves labels against the live studio, calls MolStudio and posts the numbers back. |
 | `src/client/studios.ts` | Live MolStudio registry so `bio_add` can stack into the current canvas. |
 | `src/client/transport.ts` | Prefix-safe URL resolution for this plugin's own host routes. |
 | `src/shared/formats.ts` | Pure format table + `detectBioFile` / `isBioFile`. Zero imports. |
 | `src/shared/opens.ts` | The agent-open wire contract (`OpenRequest`, `parseOpenTarget`, …). Shared by both halves. |
+| `src/shared/commands.ts` | The analysis wire contract (command/result envelopes, metric requirements, parsers). No DOM, no cordis. |
 | `src/client/bytes.ts` | Fetches raw bytes from the host media route and gunzips them. |
 | `src/client/load.ts` | `loadIntoStudio`: routes a payload to `loadStructure`/`loadVolume`/`loadPdb`/…/`loadMarkers`, and replaces a same-label object instead of stacking a duplicate. |
 | `src/client/studio.tsx` | `BioViewer`: renderer of an already-fetched payload; registers its studio so `bio_add` can stack further objects. |
@@ -317,6 +327,34 @@ These were read out of the installed `dsh-better-sidebar` and
     the worker still speaks `downsample`/`downsampled` so a stale embedded worker
     is caught.
 
+14. **An analysis tool is a *round trip*, not a push.** `bio_measure` /
+    `bio_align` are the only tools that return numbers, and the numbers do not
+    exist on the host: the live `MolStudio` (with its wasm metrics engine) is
+    browser state. The shape is therefore: the tool calls
+    `CommandRegistry.request()`, which mints an id, queues `{ kind, id, … }` and
+    awaits a per-request promise; the client loop long-polls
+    `GET /bioviewer/command`, resolves labels against `getSnapshot()`, calls the
+    MolStudio method, and POSTs `{ sessionId, result }` to
+    `/bioviewer/result`; the route hands that to `registry.submit()`. `submit()`
+    requires the same session and a still-live id. A duplicate or late POST
+    returns `accepted: false` — a race, not an error — and is logged, never
+    re-delivered. Commands address objects by **label**, never by snapshot
+    index: indices shift as the user loads and removes objects, while the label
+    is what the model already saw in `bio_open`'s result.
+
+    Budgets are layered on purpose: the tool waits at most `COMMAND_WAIT_MS`
+    (60 s), the poll holds at most `COMMAND_HOLD_MS` (25 s) and re-polls, and a
+    session that has never polled fails with `no-client` after
+    `min(3 s, timeout/4)` instead of burning the full minute. Every failure is a
+    `CommandFailure` whose `code` is one of the shared `COMMAND_ERROR_CODES`
+    (`no-client`, `timeout`, `unknown-label`, `wrong-kind`, `ambiguous-label`,
+    `engine-error`, …); the tool renders it as one line containing the code and
+    the message. Do not turn this into a websocket or a host-side engine call:
+    only the client half has a studio, and unloading must settle every parked
+    poll (with `null`) and every pending request (with `aborted`) so a closing
+    tab cannot leave a tool waiting. A result POST that arrives after that is
+    refused.
+
 ## DSH version coupling
 
 The repo targets **DSH 0.2.2-rc.5**, the runtime inside the desktop app:
@@ -410,6 +448,9 @@ Then, with the token exchanged for a cookie:
 | `GET /bioviewer/open?sessionId=x` (no cookie) | **403 with our JSON body** — a bare 404 means the route never registered |
 | `GET /bioviewer/open?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"request":null}}` |
 | `GET /bioviewer/open` (no sessionId) | `400` `bad-request` |
+| `GET /bioviewer/command?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"command":null}}` |
+| `POST /bioviewer/result` (no cookie) | **403** with our JSON body |
+| `POST /bioviewer/result` (cookie, malformed body) | `400` `bad-request` |
 
 Kill the job afterwards, delete the temp home, and confirm the user's own GUI is
 untouched. Booting a *replacement* server for the user's GUI is never the goal —
@@ -474,6 +515,13 @@ this one exists only to exercise the host half and is torn down immediately.
   where a waiter's timeout already fired but its `finally` has not run yet — the
   request must be **queued**, not handed to that dead waiter (`delivered: true`
   with a lost open is the failure mode this feature must never have).
+- `tests/agent-commands.test.ts` covers the analysis round trip: the shared
+  parsers (an unrecognised command is dropped, not executed), the registry
+  pairing/timeout/eviction/dispose paths, both tool definitions checked with
+  `assertSupportedJsonSchema`, and the executor against a fake `CommandStudio`.
+  It asserts the payload is small lossless JSON: projecting typed arrays through
+  `JSON.stringify` would ship a `Float32Array` as an object keyed `"0"`, `"1"`, …
+  and blow the tool result size for no gain.
 
 ## Releasing
 

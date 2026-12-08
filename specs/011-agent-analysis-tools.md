@@ -42,18 +42,18 @@ when no client is listening.
 
 ## Goal and success criteria
 
-- [ ] `bio_measure` accepts a metric (`qscore`, `cc`, `dockq`, `fsc`, `geometry`,
+- [x] `bio_measure` accepts a metric (`qscore`, `cc`, `dockq`, `fsc`, `geometry`,
       `prediction`) plus object labels and returns the engine's numbers, keyed
       by the objects it actually used.
-- [ ] `bio_align` superposes a reference structure and one or more mobile
+- [x] `bio_align` superposes a reference structure and one or more mobile
       structures (US-align method selectable) and returns per-mobile RMSD plus
       the residue/atom counts the engine reports.
-- [ ] Both tools fail with a deterministic, readable error on: no live client,
+- [x] Both tools fail with a deterministic, readable error on: no live client,
       unknown label, wrong object kind for the metric, engine rejection, and
       timeout.
-- [ ] The channel is still consume-once per request, and an unanswered request
+- [x] The channel is still consume-once per request, and an unanswered request
       never leaks a pending entry.
-- [ ] `bun run verify:fast` passes and the new tools' definitions validate
+- [x] `bun run verify:fast` passes and the new tools' definitions validate
       against the host's `assertSupportedJsonSchema`.
 
 ## Scope and non-goals
@@ -88,9 +88,9 @@ Not in scope:
 
 | ID | Deliverable | Owner | Status | Dependencies | Verification |
 | --- | --- | --- | --- | --- | --- |
-| WS-01 | Command envelope, host queue + routes, client executor | Unassigned | Pending | None | `bun test tests/agent-commands.test.ts tests/host-route.test.ts` |
-| WS-02 | `bio_measure` and `bio_align` tool definitions and result mapping | Unassigned | Pending | WS-01 | `bun test tests/host-tool.test.ts` + `assertSupportedJsonSchema` |
-| WS-03 | Docs and locale sync | Unassigned | Pending | WS-02 | `bun run verify:fast` |
+| WS-01 | Command envelope, host queue + routes, client executor | analysis-tools | Done | None | `bun test tests/agent-commands.test.ts tests/host-tool.test.ts` (command routes) |
+| WS-02 | `bio_measure` and `bio_align` tool definitions and result mapping | analysis-tools | Done | WS-01 | `bun test tests/agent-commands.test.ts tests/host-tool.test.ts` + `assertSupportedJsonSchema` |
+| WS-03 | Docs and locale sync | analysis-tools | Done | WS-02 | `bun run verify:fast` (474 pass) |
 
 ## Verification
 
@@ -117,6 +117,53 @@ Not in scope:
   consume-once.
 - Remaining: all workstreams.
 - Next action: claim WS-01.
+
+### 2026-12-08 — analysis-tools — WS-01 + WS-02 + WS-03
+
+- Changed: `src/shared/commands.ts` (command/result envelopes, metric
+  requirements, parsers), `src/host/commands.ts` (per-session queue, minted ids,
+  60 s waiter, 3 s never-polled grace, queue bound), `src/host/route.ts`
+  (`GET /bioviewer/command`, `POST /bioviewer/result` as fenced siblings of the
+  open route), `src/client/agent-commands.ts` (poll loop, label resolution,
+  MolStudio calls, serialisable projection), `src/host/tool.ts`
+  (`bio_measure` / `bio_align`), `src/index.ts` and `src/client/index.tsx`
+  wiring, `src/client/load.ts` (label aliases + kind-aware lookup), README pair
+  and `AGENTS.md` (architecture rows + contract 14).
+- Evidence: `bun run verify:fast` → 474 pass / 0 fail, 26 files, 2.99 s;
+  `bun run build` → host 24.1 KiB, client 6841.9 KiB. Tests:
+  `tests/agent-commands.test.ts` (54), `tests/host-tool.test.ts` (61),
+  `tests/registration.test.ts` (47). Both output schemas pass the installed
+  `assertSupportedJsonSchema`.
+- Deviations: the client resolves routes through `pluginRouteUrl` (already used
+  by the open loop) rather than a bespoke resolver; the plugin only has
+  `pluginRouteUrl` in `src/client/transport.ts`. `bio_align` reports
+  `alignedResidues` from the engine and an `atomCount` read via `getAtoms`,
+  because the superposition result has no atom count. The tool surfaces the
+  requested method; the per-mobile engine `method` / `modeUsed` is preserved in
+  `results`.
+- Remaining: the live host probe in Verification (needs the desktop app with a
+  structure + volume loaded, and a closed-window no-client check); closeout and
+  the completion summary stay with the coordinator.
+- Next action: coordinator runs the live probe, then archives this spec.
+
+### 2026-12-08 — coordinator — review
+
+- Changed: reviewed the whole diff (shared/commands.ts, host/commands.ts,
+  route.ts, tool.ts, client/agent-commands.ts, client/index.tsx, load.ts,
+  src/index.ts); re-ran `bun run verify:fast` (474 pass / 0 fail, host 24.1 KiB,
+  client 6841.9 KiB); corrected two README claims — `qscore` returns Q-score and
+  atom inclusion (CC is the `cc` metric), and `bio_align` does apply its
+  superposition to the canvas, so it is not read-only.
+- Evidence: probe of the running desktop host,
+  `GET /bioviewer/open` → `403 {"ok":false,"error":{"code":"forbidden"…}}` (route
+  registered) while `GET /bioviewer/command` → `404` (the host half in the live
+  app is still the pre-change `lib/index.js`). The new routes are unit-tested
+  through the fenced handler, but the live round trip was not exercised.
+- Remaining: the live probe needs a host restart (or the throwaway
+  `DSH_HOME=/tmp/dsh-verify dsh --profile web` procedure), which was not
+  available in this session: the desktop CLI is not on `PATH` and restarting the
+  app would kill the session running the check.
+- Next action: run the live probe at the next host restart, then close WS-03.
 
 ## Completion summary
 

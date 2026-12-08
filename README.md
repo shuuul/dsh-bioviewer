@@ -93,9 +93,13 @@ dsh plugin --profile web add "link:$PWD"
 
 侧边栏 `+` 菜单打开「BioViewer」，或从文件树 / 聊天链接打开受支持的文件。`.gz` 与未压缩文件用法相同。
 
-## Agent 打开
+## Agent 打开与分析
 
 `bio_open` 的 `target` 是路径或 `pdb:` / `alphafold:` / `emdb:` 条目，打开**新**标签。`bio_add` 用同样的 `target` 把对象叠进当前 BioViewer（密度图叠结构、标记叠密度图、再开一个 PDB）。没有已打开的 viewer 时 `bio_add` 会先创建一个。`title` 可选。`delivered: true` 表示已到达客户端；`false` 表示侧边栏未挂载、已排队。不支持的扩展名会被拒绝，并列出可支持格式。
+
+`bio_measure` 读取当前画布上已打开的对象并**只返回数字**，不改动视图，也不打开任何东西。`metric` 决定需要哪些对象：`qscore` / `cc` 要一个结构和一张密度图，`dockq` 要参考结构和移动结构，`fsc` 要两张半图，`geometry` / `prediction` 只要一个结构。`labels` 按画布标签匹配，标签未知或类型不符会返回 `unknown-label` / `wrong-kind`。例：`bio_measure({ metric: "qscore", labels: ["1abc.pdb", "map.mrc"] })` 返回 Q-score 与原子包含率，`metric: "cc"` 返回 CC_mask / CC_box / CC_peaks 等，`bio_measure({ metric: "geometry", labels: ["1abc.pdb"] })` 返回 clashscore、Ramachandran 与 MolProbity。
+
+`bio_align` 把 `mobiles` 逐个叠合到 `reference` 上，`method` 可选 `us-align`（默认）/ `tm-align` / `sequence`，返回每个移动结构的 RMSD、TM-score 与对齐残基数。例：`bio_align({ reference: "1abc.pdb", mobiles: ["2xyz.pdb"] })`。`bio_measure` 只读；`bio_align` 会把叠合变换应用到画布（与工具栏的 superpose 一致），但不新建对象。两者都受 60 秒预算限制，超时、没有客户端或引擎失败都会以带错误码的单行消息返回。
 
 ## 开发
 

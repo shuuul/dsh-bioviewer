@@ -607,6 +607,7 @@ describe("C5 graceful degradation without betterSidebar", () => {
 
 describe("ADVERSARIAL agent-open registration guard", () => {
   const POLLER_EFFECT = "dsh-bioviewer: agent opens";
+  const COMMAND_EFFECT = "dsh-bioviewer: agent commands";
 
   test("(a) a service without getSnapshot/subscribeState still registers everything and does not throw", () => {
     const rec = makeCtx({ withSidebar: true, agentOpens: "absent" });
@@ -622,8 +623,9 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     );
     expect(rec.viewers).toHaveLength(11);
     expect(rec.effectLabels).not.toContain(POLLER_EFFECT);
+    expect(rec.effectLabels).not.toContain(COMMAND_EFFECT);
     // Degrading silently would be worse than not degrading at all.
-    expect(warnings.some((line) => line.includes("agent-triggered opens are disabled"))).toBe(true);
+    expect(warnings.some((line) => line.includes("agent-triggered tools are disabled"))).toBe(true);
   });
 
   test("(b) a capable service starts the poller as one extra effect and does not throw", () => {
@@ -631,6 +633,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     expect(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx)).not.toThrow();
     console.log(`[C4] capable host effects: ${JSON.stringify(rec.effectLabels)}`);
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
+    expect(rec.effectLabels).toContain(COMMAND_EFFECT);
     expect(rec.tabs).toHaveLength(2);
     expect(rec.viewers).toHaveLength(11);
     // The poller effect must be disposable like every other effect.

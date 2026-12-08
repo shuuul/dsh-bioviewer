@@ -30,6 +30,7 @@
  */
 import type { MarkerSet } from "@molstudio/core";
 import { isBinaryCifFile } from "../shared/formats";
+import type { StructureSource } from "../shared/opens";
 import type { BioViewerPayload, MarkersPayload, StructurePayload, ViewerPayload } from "./payload";
 
 /**
@@ -258,21 +259,30 @@ const LOADER_NAME = { pdb: "loadPdb", alphafold: "loadAlphaFoldDb", emdb: "loadE
  *
  * Every candidate is a label MolStudio itself can produce for this payload, so
  * a match means "this object is the one being replaced", not a fuzzy guess.
+ *
+ * Exported because the agent analysis commands address objects by the same
+ * labels: a model that called `bio_open` on `pdb:1cbs` was told the title
+ * `PDB 1CBS`, while the object on screen is labelled `1CBS`. Reusing this list
+ * is what lets `bio_measure` find it, and keeps one definition of "the labels a
+ * database entry can occupy".
  */
-function structureLabels(studio: StudioLike, payload: StructurePayload): readonly string[] {
-  const id = payload.id.trim();
-  switch (payload.source) {
+export function structureLabels(
+  studio: Pick<StudioLike, "getSnapshot">,
+  entry: { readonly source: StructureSource; readonly id: string; readonly title: string },
+): readonly string[] {
+  const id = entry.id.trim();
+  switch (entry.source) {
     case "pdb":
-      return [payload.title, id.toUpperCase()];
+      return [entry.title, id.toUpperCase()];
     case "alphafold": {
       const label = `AF-${id.toUpperCase()}`;
       const entries = studio.getSnapshot?.().objects
         .filter((object) => object.label.startsWith(`${label}-`))
         .map((object) => object.label) ?? [];
-      return [payload.title, label, ...entries];
+      return [entry.title, label, ...entries];
     }
     case "emdb":
-      return [payload.title, normalizeEmdbLabel(id)];
+      return [entry.title, normalizeEmdbLabel(id)];
   }
 }
 
@@ -280,6 +290,121 @@ function structureLabels(studio: StudioLike, payload: StructurePayload): readonl
 function normalizeEmdbLabel(id: string): string {
   const digits = /^(?:EMD-)?(\d+)$/i.exec(id);
   return digits === null ? id.toUpperCase() : `EMD-${digits[1]}`;
+}
+
+/** The Mol* object kinds an agent command can ask about. */
+export type StudioObjectKind = "structure" | "volume" | "markers";
+
+/**
+ * The labels an agent-supplied label may correspond to.
+ *
+ * The caller has only the string the open tool reported (or the label it can
+ * read off the canvas), not the payload that produced the object, so this
+ * recognises the three titles {@link structureLabels} emits (`PDB 1CBS`,
+ * `AlphaFold P00533`, `EMDB EMD-1234`) and the raw accession forms. Every
+ * candidate still goes through `structureLabels`, so the AlphaFold namespace
+ * rule (`AF-<accession>-…`) has exactly one implementation.
+ */
+export function agentLabelCandidates(
+  studio: Pick<StudioLike, "getSnapshot">,
+  label: string,
+): readonly string[] {
+  const wanted = label.trim();
+  const candidates = new Set<string>([wanted]);
+  if (wanted === "") return [];
+  const titles: readonly (readonly [RegExp, StructureSource])[] = [
+    [/^pdb\s+(.+)$/i, "pdb"],
+    [/^alphafold\s+(.+)$/i, "alphafold"],
+    [/^emdb\s+(.+)$/i, "emdb"],
+  ];
+  for (const [pattern, source] of titles) {
+    const match = pattern.exec(wanted);
+    if (match?.[1] !== undefined) {
+      for (const candidate of structureLabels(studio, { source, id: match[1], title: wanted })) {
+        candidates.add(candidate);
+      }
+    }
+  }
+  if (/^[0-9][A-Za-z0-9]{3}$/.test(wanted)) {
+    for (const candidate of structureLabels(studio, { source: "pdb", id: wanted, title: wanted })) {
+      candidates.add(candidate);
+    }
+  }
+  const alphafold = /^AF-([A-Za-z0-9]+)(?:-\d+)?$/i.exec(wanted);
+  if (alphafold?.[1] !== undefined) {
+    for (const candidate of structureLabels(studio, {
+      source: "alphafold",
+      id: alphafold[1],
+      title: wanted,
+    })) {
+      candidates.add(candidate);
+    }
+  }
+  if (/^(?:EMD-)?\d+$/i.test(wanted)) {
+    for (const candidate of structureLabels(studio, { source: "emdb", id: wanted, title: wanted })) {
+      candidates.add(candidate);
+    }
+  }
+  return [...candidates];
+}
+
+/** Why one agent label did not resolve to exactly one object. */
+export type StudioLookupFailure = "missing" | "wrong-kind" | "ambiguous" | "unavailable";
+
+/** The resolved object, or the failure plus every object the label did match. */
+export type StudioObjectMatch =
+  | { readonly ok: true; readonly object: StudioObjectSummary }
+  | {
+      readonly ok: false;
+      readonly reason: StudioLookupFailure;
+      readonly candidates: readonly StudioObjectSummary[];
+    };
+
+/**
+ * Resolve one agent-supplied label against the live studio.
+ *
+ * Matching is exact first, then case-insensitive: labels are user-visible, and
+ * a model retyping `1CBS` as `1cbs` should not be told the object is missing.
+ * The candidate list is the label as typed plus every database form
+ * {@link agentLabelCandidates} knows, because a database loader names its object
+ * itself and the reported title is not that name.
+ *
+ * `expectedKind` applies the same fallback as {@link removeObjectsMatching}: a
+ * studio that does not report `kind` matches on the label alone, so an older
+ * shape (or a test double) degrades to label matching rather than resolving
+ * nothing.
+ *
+ * Ambiguity is a failure on purpose. Two objects of the right kind under one
+ * label means the engine would score whichever one this function happened to
+ * pick first — a wrong number returned silently, which is the worst outcome for
+ * a measurement tool.
+ */
+export function resolveStudioObject(
+  studio: Pick<StudioLike, "getSnapshot">,
+  label: string,
+  expectedKind: StudioObjectKind,
+): StudioObjectMatch {
+  const snapshot = studio.getSnapshot?.();
+  if (snapshot === undefined) return { ok: false, reason: "unavailable", candidates: [] };
+  const wanted = label.trim();
+  if (wanted === "") return { ok: false, reason: "missing", candidates: [] };
+
+  const labels = agentLabelCandidates(studio, wanted);
+  const objects = [...snapshot.objects];
+  let matches = objects.filter((object) => labels.includes(object.label));
+  if (matches.length === 0) {
+    const lower = new Set(labels.map((candidate) => candidate.toLowerCase()));
+    matches = objects.filter((object) => lower.has(object.label.toLowerCase()));
+  }
+  // The candidate set can name the same label twice; one object per id.
+  const unique = [...new Map(matches.map((object) => [object.id, object])).values()];
+  const rightKind = unique.filter(
+    (object) => object.kind === undefined || object.kind === expectedKind,
+  );
+  if (rightKind.length === 1) return { ok: true, object: rightKind[0]! };
+  if (rightKind.length > 1) return { ok: false, reason: "ambiguous", candidates: rightKind };
+  if (unique.length > 0) return { ok: false, reason: "wrong-kind", candidates: unique };
+  return { ok: false, reason: "missing", candidates: [] };
 }
 
 /** One object identity: the label a payload loads under, and what it will be. */

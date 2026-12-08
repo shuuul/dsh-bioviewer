@@ -13,9 +13,24 @@ import { describe, expect, test } from "bun:test";
 import type { Context } from "@deepseek-ai/cordis";
 import { assertSupportedJsonSchema } from "@deepseek-ai/dsh-tools";
 import { apply } from "../src/index";
+import { COMMAND_WAIT_MS, CommandRegistry } from "../src/host/commands";
 import { OpenRegistry } from "../src/host/registry";
-import { OPEN_ROUTE_PATH, registerOpenRoute } from "../src/host/route";
-import { BIO_ADD_TOOL, BIO_OPEN_TOOL, registerViewerTools } from "../src/host/tool";
+import {
+  COMMAND_ROUTE_PATH,
+  COMMAND_HOLD_MS,
+  OPEN_ROUTE_PATH,
+  RESULT_ROUTE_PATH,
+  registerCommandRoutes,
+  registerOpenRoute,
+} from "../src/host/route";
+import {
+  BIO_ADD_TOOL,
+  BIO_ALIGN_TOOL,
+  BIO_MEASURE_TOOL,
+  BIO_OPEN_TOOL,
+  registerAnalysisTools,
+  registerViewerTools,
+} from "../src/host/tool";
 import { resolveOpen as resolveOpenTarget } from "../src/host/target";
 
 function resolveOpen(
@@ -51,7 +66,7 @@ interface CapturedTool {
     };
     render(args: unknown, value: unknown): Array<{ type: string; text: string }>;
   };
-  execute(args: { target: string; title?: string }, exec: unknown): Promise<Record<string, unknown>>;
+  execute(args: Record<string, unknown>, exec: unknown): Promise<Record<string, unknown>>;
 }
 
 /** One route the fake web server captured. */
@@ -65,6 +80,9 @@ interface FakeRequest {
   method: string;
   url: string;
   headers: Record<string, string>;
+  /** Present for a POST: `readJsonBody` iterates the request stream. */
+  body?: string;
+  [Symbol.asyncIterator](): AsyncIterableIterator<string>;
 }
 
 interface FakeResponse {
@@ -291,15 +309,26 @@ function fakeExec(options: { sessionId?: string; headerCwd?: string; agent?: boo
   };
 }
 
-/** A GET the route handler can read. */
-function fakeRequest(url: string, method = "GET"): FakeRequest {
-  return { method, url, headers: { host: "127.0.0.1:59290" } };
+/** A request the route handler can read. */
+function fakeRequest(url: string, method = "GET", body?: string): FakeRequest {
+  return {
+    method,
+    url,
+    headers: { host: "127.0.0.1:59290" },
+    ...(body === undefined ? {} : { body }),
+    async *[Symbol.asyncIterator](): AsyncIterableIterator<string> {
+      if (body !== undefined) yield body;
+    },
+  };
 }
 
-/** The captured route handler, typed for the fakes above. */
-function routeHandler(harness: Harness): (req: FakeRequest, res: FakeResponse) => void | Promise<void> {
-  const [route] = harness.routes;
-  if (route === undefined) throw new Error("no route was registered");
+/** The captured route handler for one path, typed for the fakes above. */
+function routeHandler(
+  harness: Harness,
+  path = harness.routes[0]?.path,
+): (req: FakeRequest, res: FakeResponse) => void | Promise<void> {
+  const route = harness.routes.find((entry) => entry.path === path);
+  if (route === undefined) throw new Error(`no route was registered at ${String(path)}`);
   return route.handler as (req: FakeRequest, res: FakeResponse) => void | Promise<void>;
 }
 
@@ -753,6 +782,187 @@ describe("open route handler", () => {
   });
 });
 
+describe("analysis tool registration", () => {
+  test("registers bio_measure and bio_align with schemas in the enforced subset", () => {
+    const host = fakeHost();
+    registerAnalysisTools(host.ctx, new CommandRegistry());
+    expect(host.tools.map((entry) => (entry as CapturedTool).name).sort()).toEqual(
+      [BIO_ALIGN_TOOL, BIO_MEASURE_TOOL].sort(),
+    );
+    for (const tool of host.tools as CapturedTool[]) {
+      expect(() => assertSupportedJsonSchema(tool.output.schema)).not.toThrow();
+      expect(tool.output.schema.type).toBe("object");
+      expect(tool.output.schema.additionalProperties).toBe(false);
+    }
+    const measure = toolNamed(host, BIO_MEASURE_TOOL);
+    expect(measure.description).toContain("qscore");
+    expect(measure.description).toContain("bio_open");
+    expect(measure.description).toContain("does not change the view");
+    const align = toolNamed(host, BIO_ALIGN_TOOL);
+    expect(align.description).toContain("us-align");
+    expect(align.description).toContain("RMSD");
+  });
+
+  test("degrades with a warning when the host has no tool registry", () => {
+    const host = fakeHost({ tools: false });
+    const dispose = registerAnalysisTools(host.ctx, new CommandRegistry());
+    expect(typeof dispose).toBe("function");
+    expect(host.tools).toHaveLength(0);
+    expect(host.warnings.join("\n")).toContain("no tool registry");
+    expect(host.warnings.join("\n")).toContain("bio_measure");
+    expect(host.warnings.join("\n")).toContain("bio_align");
+  });
+});
+
+describe("command route registration", () => {
+  test("registers the poll and result routes as siblings of the open route", () => {
+    const host = fakeHost({ connection: { requestRejection: () => undefined } });
+    registerCommandRoutes(host.ctx, new CommandRegistry());
+    expect(host.routes.map((route) => route.path).sort()).toEqual(
+      [COMMAND_ROUTE_PATH, RESULT_ROUTE_PATH].sort(),
+    );
+    for (const route of host.routes) {
+      expect(route.kind).toBe("prefix");
+      expect(typeof route.handler).toBe("function");
+    }
+    // The poll hold must stay below the tool budget, or a command could be
+    // picked up too late for the engine to finish inside it.
+    expect(COMMAND_HOLD_MS).toBeLessThan(COMMAND_WAIT_MS);
+  });
+
+  test("degrades with a warning when the host has no web server", () => {
+    const host = fakeHost({ webServer: false });
+    const dispose = registerCommandRoutes(host.ctx, new CommandRegistry());
+    expect(typeof dispose).toBe("function");
+    expect(host.routes).toHaveLength(0);
+    expect(host.warnings.join("\n")).toContain("no web server");
+  });
+
+  test("returns a disposer that removes both routes", () => {
+    const host = fakeHost({ connection: { requestRejection: () => undefined } });
+    const dispose = registerCommandRoutes(host.ctx, new CommandRegistry());
+    dispose();
+    expect(host.removed).toEqual([RESULT_ROUTE_PATH, COMMAND_ROUTE_PATH]);
+  });
+});
+
+describe("command route round trip", () => {
+  function routed() {
+    const host = fakeHost({ connection: { requestRejection: () => undefined } });
+    const registry = new CommandRegistry();
+    registerCommandRoutes(host.ctx, registry);
+    return {
+      host,
+      registry,
+      poll: routeHandler(host, COMMAND_ROUTE_PATH),
+      result: routeHandler(host, RESULT_ROUTE_PATH),
+    };
+  }
+
+  test("delivers one command and resolves the waiting tool call from its result POST", async () => {
+    const { registry, poll, result: post } = routed();
+    const pending = registry.request(
+      "s1",
+      { kind: "measure", metric: "qscore", labels: ["1abc.pdb", "map.mrc"] },
+      { signal: new AbortController().signal, timeoutMs: 2_000 },
+    );
+
+    const polled = fakeResponse();
+    await poll(fakeRequest(`${COMMAND_ROUTE_PATH}?sessionId=s1`), polled);
+    expect(polled.status).toBe(200);
+    expect(polled.headers?.["content-type"]).toBe("application/json; charset=utf-8");
+    const command = JSON.parse(polled.body ?? "").value.command as { id: string };
+    expect(command).toMatchObject({ kind: "measure", metric: "qscore", labels: ["1abc.pdb", "map.mrc"] });
+
+    const answered = fakeResponse();
+    await post(
+      fakeRequest(
+        RESULT_ROUTE_PATH,
+        "POST",
+        JSON.stringify({
+          sessionId: "s1",
+          result: { id: command.id, ok: true, payload: { objects: [], values: { qScoreMean: 0.71 } } },
+        }),
+      ),
+      answered,
+    );
+    expect(answered.status).toBe(200);
+    expect(JSON.parse(answered.body ?? "")).toEqual({ ok: true, value: { accepted: true } });
+
+    const settled = await pending;
+    expect(settled.ok).toBe(true);
+    expect(registry.pendingCount()).toBe(0);
+  });
+
+  test("answers a result for an unknown or already-settled id with accepted:false", async () => {
+    const { result: post } = routed();
+    const res = fakeResponse();
+    await post(
+      fakeRequest(
+        RESULT_ROUTE_PATH,
+        "POST",
+        JSON.stringify({ sessionId: "s1", result: { id: "command-404", ok: true, payload: {} } }),
+      ),
+      res,
+    );
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body ?? "")).toEqual({ ok: true, value: { accepted: false } });
+  });
+
+  test("rejects a malformed body with 400 bad-request", async () => {
+    const { result: post } = routed();
+    for (const body of ["not json", JSON.stringify({ sessionId: "s1", result: { id: "x", ok: true } })]) {
+      const res = fakeResponse();
+      await post(fakeRequest(RESULT_ROUTE_PATH, "POST", body), res);
+      expect(res.status).toBe(400);
+      expect(JSON.parse(res.body ?? "").error.code).toBe("bad-request");
+    }
+  });
+
+  test("fences both routes before reading the method or the body", async () => {
+    const host = fakeHost({ connection: { requestRejection: () => 403 } });
+    const registry = new CommandRegistry();
+    registerCommandRoutes(host.ctx, registry);
+    for (const path of [COMMAND_ROUTE_PATH, RESULT_ROUTE_PATH]) {
+      const res = fakeResponse();
+      await routeHandler(host, path)(fakeRequest(path, "POST"), res);
+      expect(res.status).toBe(403);
+      expect(JSON.parse(res.body ?? "")).toEqual({ ok: false, error: { code: "forbidden", message: "forbidden" } });
+    }
+  });
+
+  test("rejects the wrong method and a deeper path", async () => {
+    const { poll, result: post } = routed();
+    const wrongPoll = fakeResponse();
+    await poll(fakeRequest(`${COMMAND_ROUTE_PATH}?sessionId=s1`, "POST"), wrongPoll);
+    expect(wrongPoll.status).toBe(405);
+
+    const wrongResult = fakeResponse();
+    await post(fakeRequest(RESULT_ROUTE_PATH, "GET"), wrongResult);
+    expect(wrongResult.status).toBe(405);
+
+    const deeper = fakeResponse();
+    await poll(fakeRequest(`${COMMAND_ROUTE_PATH}/anything?sessionId=s1`), deeper);
+    expect(deeper.status).toBe(404);
+  });
+
+  test("requires sessionId on the poll and frees the waiter on hang-up", async () => {
+    const { registry, poll } = routed();
+    const missing = fakeResponse();
+    await poll(fakeRequest(COMMAND_ROUTE_PATH), missing);
+    expect(missing.status).toBe(400);
+
+    const pending = fakeResponse();
+    const parked = poll(fakeRequest(`${COMMAND_ROUTE_PATH}?sessionId=s1`), pending);
+    expect(registry.hasWaiter("s1")).toBe(true);
+    pending.fireClose();
+    await parked;
+    expect(registry.hasWaiter("s1")).toBe(false);
+    expect(pending.status).toBeUndefined();
+    expect(pending.body).toBeUndefined();
+  });
+});
+
 // ── the plugin entry ────────────────────────────────────────────────────────
 
 describe("apply", () => {
@@ -780,10 +990,15 @@ describe("apply", () => {
 
     // The provider comes up: both register, through the injected callback.
     host.provideServices();
-    expect(host.tools).toHaveLength(2);
+    expect(host.tools).toHaveLength(4);
+    expect(host.tools.map((entry) => (entry as CapturedTool).name).sort()).toEqual(
+      [BIO_ADD_TOOL, BIO_ALIGN_TOOL, BIO_MEASURE_TOOL, BIO_OPEN_TOOL].sort(),
+    );
     expect(bioOpen(host).name).toBe(BIO_OPEN_TOOL);
     expect(bioAdd(host).name).toBe(BIO_ADD_TOOL);
-    expect(host.routes).toHaveLength(1);
+    expect(host.routes.map((route) => route.path).sort()).toEqual(
+      [OPEN_ROUTE_PATH, COMMAND_ROUTE_PATH, RESULT_ROUTE_PATH].sort(),
+    );
     expect(host.routes[0]?.path).toBe(OPEN_ROUTE_PATH);
     expect(typeof host.routes[0]?.handler).toBe("function");
     expect(host.effects).toHaveLength(1);
@@ -795,8 +1010,8 @@ describe("apply", () => {
     const host = fakeHost({ providerLate: true, connection: { requestRejection: () => undefined } });
     apply(host.ctx);
 
-    expect(host.tools).toHaveLength(2);
-    expect(host.routes).toHaveLength(1);
+    expect(host.tools).toHaveLength(4);
+    expect(host.routes).toHaveLength(3);
     expect(host.effects).toHaveLength(1);
     expect(host.injectDeps).toEqual([["webServer", "tools"]]);
   });
@@ -822,16 +1037,18 @@ describe("apply", () => {
     apply(host.ctx);
 
     expect(host.effects).toHaveLength(1);
-    expect(host.tools).toHaveLength(2);
-    expect(host.routes).toHaveLength(1);
+    expect(host.tools).toHaveLength(4);
+    expect(host.routes).toHaveLength(3);
     expect(host.infos.join("\n")).toContain("dsh-bioviewer");
 
     host.effects[0]?.();
-    expect(host.unregistered).toEqual(["bio_add", "bio_open"]);
-    expect(host.removed).toEqual([OPEN_ROUTE_PATH]);
+    // Routes go first (result, command, open), then the tools (align, measure,
+    // add, open): the reverse of the registration order.
+    expect(host.unregistered).toEqual(["bio_align", "bio_measure", "bio_add", "bio_open"]);
+    expect(host.removed).toEqual([RESULT_ROUTE_PATH, COMMAND_ROUTE_PATH, OPEN_ROUTE_PATH]);
     // Unload must be idempotent: a second teardown must not double-dispose.
     host.effects[0]?.();
-    expect(host.unregistered).toEqual(["bio_add", "bio_open"]);
+    expect(host.unregistered).toEqual(["bio_align", "bio_measure", "bio_add", "bio_open"]);
   });
 
   test("degrades per registration if a service is unreadable when it runs", () => {
@@ -847,7 +1064,8 @@ describe("apply", () => {
     expect(host.tools).toHaveLength(0);
     expect(host.routes).toHaveLength(0);
     expect(host.effects).toHaveLength(1);
-    expect(host.warnings).toHaveLength(2);
+    // One warning per registration: two tools, two routes.
+    expect(host.warnings).toHaveLength(4);
   });
 
   test("releases every parked poll on unload", async () => {

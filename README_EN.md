@@ -124,7 +124,7 @@ DNA-and-protein mark as the [BioViewer VS Code extension](https://github.com/shu
 Open the "BioViewer" tab from the sidebar `+` menu, or open a supported file from
 the file tree or a chat link. `.gz` files work like their uncompressed twins.
 
-## Agent opens
+## Agent opens and analysis
 
 `bio_open` takes a path or a `pdb:` / `alphafold:` / `emdb:` entry and opens a
 **new** tab. `bio_add` uses the same `target` to stack an object into the live
@@ -133,6 +133,26 @@ PDB). If no viewer is open, `bio_add` creates one. `title` is optional.
 `delivered: true` means it reached a client; `false` means the sidebar is not
 mounted and the request is queued. Unsupported extensions are refused with the
 supported list.
+
+`bio_measure` reads objects already open on the live canvas and returns
+**numbers only**; it changes nothing and opens nothing. The `metric` decides what
+it needs: `qscore` / `cc` take a structure and a density map, `dockq` takes a
+reference and a mobile structure, `fsc` takes two half maps, and `geometry` /
+`prediction` take one structure. `labels` match the labels shown on the canvas;
+an unknown label or a mismatched kind returns `unknown-label` / `wrong-kind`.
+Example: `bio_measure({ metric: "qscore", labels: ["1abc.pdb", "map.mrc"] })`
+returns Q-score and atom inclusion, `metric: "cc"` returns CC_mask / CC_box /
+CC_peaks, and `bio_measure({ metric: "geometry", labels: ["1abc.pdb"] })` returns
+clashscore, Ramachandran and MolProbity.
+
+`bio_align` superposes each entry in `mobiles` onto `reference`; `method` may be
+`us-align` (the default), `tm-align` or `sequence`, and the result carries the
+RMSD, TM-score and aligned residue count per mobile. Example:
+`bio_align({ reference: "1abc.pdb", mobiles: ["2xyz.pdb"] })`. `bio_measure` only
+reads; `bio_align` applies the superposition transform to the live canvas (the
+same operation the toolbar runs) without creating objects. Both are bound to a
+60 s budget and report a timeout, a missing client or an engine failure as one
+line carrying the error code.
 
 ## Development
 
