@@ -3,17 +3,29 @@
  *
  * `ctx.betterSidebar.hostRouteUrl()` only knows better-sidebar's own `/sidebar/*`
  * routes, so it cannot help with ours (`/bioviewer/open`). The rule it
- * implements still applies, though, and this is the same rule (guide §6):
+ * implements still applies, and this is the same rule:
  *
  * - the route is always written **without a leading slash**, because a leading
  *   slash pins the request to the origin root and drops any sub-path the GUI is
  *   served under;
- * - the base is the desktop shell's injected transport base when present,
- *   otherwise the document base.
+ * - the base is the **page's** base, *not* the shell's injected
+ *   `__DSH_TRANSPORT__.streamBaseUrl`.
  *
- * Getting this wrong is invisible locally and breaks exactly the deployments
- * that are hardest to debug (a reverse proxy under `/some/prefix/`, or the
- * desktop shell's `dsh-app://app/`), which is why it lives in one place.
+ * The second half is not a preference, it is a correctness rule, and getting it
+ * backwards fails only inside the desktop shell. Read out of
+ * `dsh-better-sidebar` 0.33 (`lib/client.js`, `hostHttpBase()`): "The desktop
+ * shell makes those two different — page `dsh-app://app/`, injected
+ * `streamBaseUrl` = the Host's `http://127.0.0.1:<port>`. HTTP must stay on the
+ * page: the shell's `protocol.handle` forwards every non-static `dsh-app://app`
+ * path to the Host same-origin … while the Host's plugin routes answer no
+ * `Access-Control-Allow-*` headers, so a cross-origin `fetch` [is blocked]".
+ *
+ * That is exactly what happened here: resolving `bioviewer/open` against
+ * `streamBaseUrl` produced `http://127.0.0.1:<port>/bioviewer/open` from a
+ * `dsh-app://app` page, the browser blocked it with "no
+ * 'Access-Control-Allow-Origin' header", and the loop died silently — the host
+ * reported that no client had ever polled, while the file viewers (which go
+ * through better-sidebar's own resolver) kept working.
  */
 
 /** The transport hint the desktop shell injects before the shell bundle runs. */
@@ -28,11 +40,16 @@ interface DshTransport {
  * @returns an absolute base URL, or `undefined` when there is nothing to use.
  */
 export function transportBase(doc: Document | undefined = globalThis.document): string | undefined {
+  // Page first: see this module's header. `streamBaseUrl` is the *stream* origin
+  // (SSE/websocket to the Host) and is a different origin inside the desktop
+  // shell, so it may only be a last resort for a caller without a document.
+  const pageBase = doc?.baseURI;
+  if (typeof pageBase === "string" && pageBase !== "") return pageBase;
   const transport = (globalThis as { __DSH_TRANSPORT__?: DshTransport }).__DSH_TRANSPORT__;
   if (typeof transport?.streamBaseUrl === "string" && transport.streamBaseUrl !== "") {
     return transport.streamBaseUrl;
   }
-  return doc?.baseURI ?? globalThis.location?.href;
+  return globalThis.location?.href;
 }
 
 /**

@@ -1058,17 +1058,22 @@ describe("ADVERSARIAL transport base resolution", () => {
     expect(url).toBe("http://127.0.0.1:5000/gui/bioviewer/open");
   });
 
-  test("__DSH_TRANSPORT__.streamBaseUrl wins over the document base", () => {
-    const url = withTransport({ streamBaseUrl: "http://127.0.0.1:6000/prefix/" }, () =>
-      pluginRouteUrl("bioviewer/open", fakeDoc("http://127.0.0.1:5000/ignored/")),
+  test("the page base wins over the injected stream origin", () => {
+    // dsh-better-sidebar 0.33 `hostHttpBase()`: "the PAGE's own base, not the
+    // injected transport origin" — the Host's plugin routes answer no
+    // `Access-Control-Allow-*` headers, so a route resolved against the stream
+    // origin is a cross-origin fetch the browser blocks. In the desktop shell
+    // this was the difference between a working poll loop and none at all.
+    const url = withTransport({ streamBaseUrl: "http://127.0.0.1:6000/" }, () =>
+      pluginRouteUrl("bioviewer/open", fakeDoc("http://127.0.0.1:5000/prefix/")),
     );
-    console.log(`[transport] injected base -> ${url}`);
-    expect(url).toBe("http://127.0.0.1:6000/prefix/bioviewer/open");
+    console.log(`[transport] page base wins -> ${url}`);
+    expect(url).toBe("http://127.0.0.1:5000/prefix/bioviewer/open");
   });
 
-  test("a non-http scheme (desktop shell) is preserved, not coerced", () => {
-    const url = withTransport({ streamBaseUrl: "dsh-app://app/" }, () =>
-      pluginRouteUrl("/bioviewer/open", fakeDoc("http://127.0.0.1:5000/ignored/")),
+  test("a non-http page scheme (desktop shell) is preserved, not coerced", () => {
+    const url = withTransport({ streamBaseUrl: "http://127.0.0.1:63470/" }, () =>
+      pluginRouteUrl("/bioviewer/open", fakeDoc("dsh-app://app/")),
     );
     console.log(`[transport] dsh-app scheme -> ${url}`);
     expect(url).toBe("dsh-app://app/bioviewer/open");

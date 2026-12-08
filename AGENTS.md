@@ -173,9 +173,20 @@ These were read out of the installed `dsh-better-sidebar` and
 5. **A native tab body is a fixed-height block scroller, not a flex container.**
    Every component root needs `height: 100%; min-height: 0`.
 
-6. **`hostRouteUrl()` resolves host routes — never write a leading slash.**
+6. **`hostRouteUrl()` resolves host routes — never write a leading slash, and
+   never resolve against `__DSH_TRANSPORT__.streamBaseUrl`.**
    `fetch('/sidebar/api/…')` pins the request to the origin root and breaks
-   reverse proxies that mount the GUI under a sub-path.
+   reverse proxies that mount the GUI under a sub-path. The base is the **page's**
+   own (`document.baseURI`), not the injected stream origin: inside the desktop
+   shell the page is `dsh-app://app/` while `streamBaseUrl` is the Host's
+   `http://127.0.0.1:<port>`, and the shell forwards every non-static
+   `dsh-app://app` path to the Host same-origin — while the Host answers plugin
+   routes with **no** `Access-Control-Allow-*` headers, so a route resolved
+   against the stream origin is blocked by CORS. That failure is silent: the
+   loop throws into `console.warn`, the host reports "no client has ever
+   polled", and the file viewers keep working because they go through
+   better-sidebar's own resolver (`hostHttpBase()`, read out of 0.33 — see
+   `src/client/transport.ts`).
 
 7. **Better-sidebar is an optional peer.** It must never appear in a static
    `inject` list, or the plugin would sit pending forever on a host without it.
