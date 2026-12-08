@@ -8,6 +8,7 @@ explicit acceptance evidence, or a handoff. Specs record execution, not permanen
 | Spec | Status | Outcome |
 | --- | --- | --- |
 | [011 — Agent analysis tools: measure and align on the live studio](011-agent-analysis-tools.md) | Active | Give the model a request/response channel into the live studio and expose `bio_measure` / `bio_align`. |
+| [012 — Native MolStudio tabs: one workspace surface in the sidebar](012-native-molstudio-tabs.md) | Active | One sidebar tab hosting `StudioWorkspace`, so the MolStudio tab bar replaces DSH's multi-tabs for molecules. |
 ## Archived specs
 
 | Spec | Completed | Outcome |
