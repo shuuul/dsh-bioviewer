@@ -20,14 +20,14 @@
 
 | 内核 | 体积 | 作用 |
 | --- | --- | --- |
-| surface | 674,683 B | 密度图等值面（marching cubes）；0.3 起同一模块还带结构叠合用的 US-align |
+| surface | 674,683 B | 密度图等值面（marching cubes），以及结构叠合用的 US-align |
 | metrics | 673,047 B | Q-score、map-model CC、DockQ、半图 FSC、pLDDT 等验证指标 |
 | trajectory | 217,080 B | MD 轨迹坐标解码 |
 | vesper | 553,489 B | 把结构或密度图快速拟合进密度图（Fit map），另有一个 CPU 兜底 worker |
 
 运行时先试 worker 里的引擎（不占界面线程），没有 worker 就用主线程里的同一份 wasm，两者都不可用才回落到 Mol\* 自己的等值面。资产由 `bun run sync:molstudio-assets` 从已安装的 `@molstudio/core` 重新生成，`tests/wasm-asset.test.ts` 会因版本或字节漂移失败。
 
-同样的网格、同样的等值面、同样的三角形数，直接对比两套 marching cubes（Chrome 157 / V8，单线程，真实 EMDB 数据，0.1.9 内核实测；0.3 的 surface 内核是它的超集）：
+同样的网格、同样的等值面、同样的三角形数，直接对比两套 marching cubes（Chrome 157 / V8，单线程，真实 EMDB 数据）：
 
 | 重建的网格 | 三角形 | Mol\* JS 内核 | wasm 内核 | 倍数 |
 | --- | --- | --- | --- | --- |
@@ -38,11 +38,11 @@
 
 表面越密，倍数越接近下限：几百万三角形时约 2–5 倍（我们另用 1000 万三角形的噪声网格测得 3.4 倍）。
 
-从 [`@molstudio/core`](https://www.npmjs.com/package/@molstudio/core) **0.1.8** 起，周期固体等值面重新走 Mol\* 的 GPU texture-mesh（与 0.1.5 同一套 `useGpu` 判定）。打开一张典型冷冻电镜密度图时**不启动 worker**。Wasm 只加速 CPU 路径：线框、没有 float 纹理、软件 GL。超过 GPU 纹理上限的网格在进程内用 wasm `ds_from_staging` 降采样，降完若能进 GPU 就走 GPU。
+周期固体等值面走 Mol\* 的 GPU texture-mesh（`useGpu` 判定）。打开一张典型冷冻电镜密度图时**不启动 worker**。Wasm 只加速 CPU 路径：线框、没有 float 纹理、软件 GL。超过 GPU 纹理上限的网格在进程内用 wasm `ds_from_staging` 降采样，降完若能进 GPU 就走 GPU。
 
-真机（ANGLE Metal，Apple M2 Pro）上：300³ 周期固体打开与 0.1.5 持平（~455–473 ms，无 worker，texture-mesh），等值面拖动约 17 ms；线框 iso 约 8 倍（~1 s → ~120 ms）；512³ 先降到 256³ 再走 GPU，打开 2.9 → 1.3 s，iso 约 230–280 倍（~4 s → ~14–17 ms）。先前用 SwiftShader 测得的打开时间不代表真机路径，已从产品说明中撤下。
+真机（ANGLE Metal，Apple M2 Pro）上：300³ 周期固体打开 ~455–473 ms（无 worker，texture-mesh），等值面拖动约 17 ms；线框 iso ~1 s → ~120 ms；512³ 先降到 256³ 再走 GPU，打开 2.9 → 1.3 s，iso ~4 s → ~14–17 ms。
 
-当前依赖为 **0.3.5**。0.2 / 0.3 是功能版本：视口样式、镜头动画与预设视角、结构叠合、pLDDT 图例、序列配色、表面叠加、PAE、MD 轨迹、验证指标、VESPER 拟合、recipe 与 `<StudioWorkspace>` 都已进 `<Studio>`，上面四个内核就是它们的底座。容错没有放松：损坏的密度图或空结构会直接报错（失败时拒绝并清掉半成品状态，面板给出错误和重试），EMDB 作者推荐阈值取不到时地图仍按解析阈值打开；标记集在克隆前先校验，关闭标签会中止在途请求，并把之后的加载拒绝为 `MolStudio has been disposed.`
+依赖 **0.3.5**：视口样式、镜头动画与预设视角、结构叠合、pLDDT 图例、序列配色、表面叠加、PAE、MD 轨迹、验证指标、VESPER 拟合、recipe 与 `<StudioWorkspace>` 都在 `<Studio>` 里，上面四个内核就是它们的底座。损坏的密度图或空结构会直接报错（失败时拒绝并清掉半成品状态，面板给出错误和重试），EMDB 作者推荐阈值取不到时地图按解析阈值打开；标记集在克隆前先校验，关闭标签会中止在途请求，并把之后的加载拒绝为 `MolStudio has been disposed.`
 
 ## 截图
 
@@ -99,7 +99,7 @@ dsh plugin --profile web add "link:$PWD"
 
 ## 开发
 
-Bun **1.4.4**。`bun run verify:fast` 是 pre-push 与 CI 的门禁。架构与宿主契约见 [AGENTS.md](AGENTS.md)；规格见 [规格索引](specs/README.md)；[历史验证](docs/VERIFICATION.md) 不是当前验收。
+Bun **1.4.4**。`bun run verify:fast` 是 pre-push 与 CI 的门禁。架构与宿主契约见 [AGENTS.md](AGENTS.md)；规格见 [规格索引](specs/README.md)；旧版证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
 ```sh
 bun install

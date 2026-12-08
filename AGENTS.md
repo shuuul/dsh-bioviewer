@@ -134,9 +134,9 @@ These were read out of the installed `dsh-better-sidebar` and
 2. **Viewer `exts` are matched against the LAST dot segment.** `extOf()` in
    `dsh-better-sidebar/src/client/paths.ts:105` returns
    `path.slice(lastIndexOf('.') + 1).toLowerCase()`, and 0.33 adds a guard that
-   returns `''` when the slice still contains a separator (a dot in a *directory*
-   name is not an extension — `/data/dir.name/file` used to yield `"name/file"`).
-   `1abc.pdb.gz` therefore has extension **`gz`**, not `pdb.gz`. Consequences:
+   returns `''` when the slice still contains a separator: a dot in a directory
+   name is not an extension, so `/data/dir.name/file` yields `''`. `1abc.pdb.gz`
+   therefore has extension **`gz`**, not `pdb.gz`. Consequences:
    - never put a compound `"pdb.gz"` in a descriptor's `exts` — it can never match;
    - never put `"gz"` in a per-format `exts` — pass one would claim *every* `.gz`
      file in the workspace;
@@ -243,17 +243,16 @@ These were read out of the installed `dsh-better-sidebar` and
 
 12. **Marker models are drawn by `@molstudio/core`, not by us — and that needs
     0.1.4.** Mol\* 5.13 genuinely has no public shape builder (`plugin.builders`
-    is only `data`, `structure`, `preset`), and that is what an earlier version of
-    this file wrongly concluded made `.cmm` unrenderable. MolStudio builds the
-    shape node itself: `MolStudio.loadMarkers(set)` adds a set as one object, and
-    `setMarkerColor` / `setMarkerSize` drive its display. **This API does not
-    exist in 0.1.3** — markers need ≥ 0.1.4 and the repo pins `^0.3.5` (the wasm
+    is only `data`, `structure`, `preset`), so this plugin cannot build the shape
+    node itself. MolStudio can: `MolStudio.loadMarkers(set)` adds a set as one
+    object, and `setMarkerColor` / `setMarkerSize` drive its display. **This API
+    does not exist in 0.1.3** — markers need ≥ 0.1.4 and the repo pins `^0.3.5` (the wasm
     wiring below needs 0.1.6+); lowering the pin silently turns every marker model
     back into an error and disables the wasm engines. `src/client/cmm.ts` therefore
     only has to produce `MarkerSet[]`; `loadIntoStudio` hands each set to
     `loadMarkers`, and markers render *beside* other objects, which is the point
     (prompt points over a density map). 0.3.5 `structuredClone`s the set, so a
-    caller that mutates a set after loading can no longer corrupt state, but it
+    caller that mutates a set after loading cannot corrupt state, though it
     **validates before cloning** (`validateMarkerSet`): a blank label, an empty
     marker list, a non-finite position, a non-positive radius or a colour that is
     not `#rrggbb` now rejects instead of drawing. `cmm.ts` already guarantees all

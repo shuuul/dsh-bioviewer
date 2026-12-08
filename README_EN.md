@@ -28,7 +28,7 @@ offline.
 
 | Kernel | Size | What it does |
 | --- | --- | --- |
-| surface | 674,683 B | Density-map isosurfaces (marching cubes); since 0.3 the same module also carries the US-align kernels used for superposition |
+| surface | 674,683 B | Density-map isosurfaces (marching cubes), plus the US-align kernels used for superposition |
 | metrics | 673,047 B | Validation scores: Q-score, map-model CC, DockQ, half-map FSC, pLDDT |
 | trajectory | 217,080 B | MD trajectory coordinate decoding |
 | vesper | 553,489 B | Flash fitting of a structure or map into a density map (Fit map), with a second CPU-pool worker |
@@ -39,8 +39,7 @@ regenerates the assets from the installed `@molstudio/core`, and
 `tests/wasm-asset.test.ts` fails on a version or byte drift.
 
 Same grid, same iso level, same triangle count, the two marching-cubes implementations
-head to head (Chrome 157 / V8, single thread, real EMDB data, measured on the 0.1.9
-kernel; 0.3's surface kernel is its superset):
+head to head (Chrome 157 / V8, single thread, real EMDB data):
 
 | Grid meshed | Triangles | Mol\* JS kernel | wasm kernel | Speedup |
 | --- | --- | --- | --- | --- |
@@ -52,27 +51,23 @@ kernel; 0.3's surface kernel is its superset):
 The denser the surface, the closer the ratio gets to its floor: about 2-5× once a grid
 produces millions of triangles (a 10-million-triangle noise grid measured 3.4×).
 
-From [`@molstudio/core`](https://www.npmjs.com/package/@molstudio/core) **0.1.8**, periodic
-solid isosurfaces use Mol\*'s GPU texture-mesh again (the same `useGpu` gate as 0.1.5).
-Opening a typical cryo-EM map **does not start a worker**. Wasm accelerates the CPU path
-only: wireframe, missing float textures, software GL. Oversized grids downsample
-in-process with wasm `ds_from_staging`; if the reduced grid fits, it then takes the GPU path.
+Periodic solid isosurfaces use Mol\*'s GPU texture-mesh (the `useGpu` gate). Opening a
+typical cryo-EM map **does not start a worker**. Wasm accelerates the CPU path only:
+wireframe, missing float textures, software GL. Oversized grids downsample in-process
+with wasm `ds_from_staging`; if the reduced grid fits, it then takes the GPU path.
 
-On real hardware (ANGLE Metal, Apple M2 Pro): a 300³ periodic solid opens at parity with
-0.1.5 (~455–473 ms, no worker, texture-mesh), with iso-drag around 17 ms; wireframe iso is
-about 8× (~1 s → ~120 ms); a 512³ map downsamples to 256³ then stays on GPU (open 2.9 →
-1.3 s, iso about 230–280× vs 0.1.5's ~4 s CPU). Earlier SwiftShader open-time tables are
-not the product claim.
+On real hardware (ANGLE Metal, Apple M2 Pro): a 300³ periodic solid opens in ~455–473 ms
+(no worker, texture-mesh), with iso-drag around 17 ms; wireframe iso runs ~1 s → ~120 ms;
+a 512³ map downsamples to 256³ then stays on GPU (open 2.9 → 1.3 s, iso ~4 s → ~14–17 ms).
 
-The current dependency is **0.3.5**. 0.2 / 0.3 are feature releases: viewport styles,
-camera motion and saved views, structure superposition, pLDDT legends, sequence
-palettes, surface overlays, PAE, MD trajectories, validation metrics, VESPER fitting,
-recipes and `<StudioWorkspace>` all live in `<Studio>` now — the four kernels above are
-what back them. Error handling has not loosened: a malformed map or an empty structure
-still fails visibly (the load rejects, the partial state is cleaned up, and the pane
-shows the error with a retry), an EMDB map whose author-recommended contour cannot be
-fetched still opens at its parsed contour, marker sets are validated before being
-cloned, and closing a tab aborts in-flight fetches and rejects later loads with
+The dependency is **0.3.5**: viewport styles, camera motion and saved views, structure
+superposition, pLDDT legends, sequence palettes, surface overlays, PAE, MD trajectories,
+validation metrics, VESPER fitting, recipes and `<StudioWorkspace>` all live in
+`<Studio>`, and the four kernels above are what back them. A malformed map or an empty
+structure fails visibly (the load rejects, the partial state is cleaned up, and the pane
+shows the error with a retry); an EMDB map whose author-recommended contour cannot be
+fetched opens at its parsed contour; marker sets are validated before being cloned; and
+closing a tab aborts in-flight fetches and rejects later loads with
 `MolStudio has been disposed.`
 
 ## Screenshots
@@ -143,7 +138,7 @@ supported list.
 
 Bun **1.4.4**. `bun run verify:fast` is the pre-push and CI gate. Architecture
 and host contracts: [AGENTS.md](AGENTS.md). Specs: [spec index](specs/README.md).
-[Historical verification](docs/VERIFICATION.md) is not current acceptance.
+Older evidence lives in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ```sh
 bun install
