@@ -24,12 +24,13 @@
  *
  * @module dsh-bioviewer/client/workspace
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
 import { StudioWorkspace } from "@molstudio/react";
 import type { StudioWorkspaceHandle, WorkspaceTabSpec } from "@molstudio/react";
 import type { MolStudio } from "@molstudio/core";
 import { STUDIO_OPTIONS } from "./engines";
+import { createDshFileProvider } from "./file-provider";
 import { CloseIcon, ErrorIcon } from "./icons";
 import { useViewerLocale } from "./use-locale";
 import { useViewerTheme } from "./use-theme";
@@ -68,6 +69,7 @@ export function BioWorkspace({ sessionId }: BioWorkspaceProps): ReactElement {
   const { locale, onLocaleChange, t: translate } = useViewerLocale();
   const theme = useViewerTheme();
   const [error, setError] = useState<string | null>(null);
+  const fileProvider = useMemo(() => createDshFileProvider({ sessionId }), [sessionId]);
   // The seeded tab exists only until the first object arrives; it is closed by
   // the registry's first `addTab`, which keeps "one object, one tab" true for
   // agent opens without leaving a blank tab beside the first one.
@@ -128,6 +130,7 @@ export function BioWorkspace({ sessionId }: BioWorkspaceProps): ReactElement {
         theme={theme}
         locale={locale}
         onLocaleChange={onLocaleChange}
+        fileProvider={fileProvider}
         studioOptions={STUDIO_OPTIONS}
         onTabReady={handleTabReady}
         onTabClosed={handleTabClosed}

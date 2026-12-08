@@ -30,7 +30,9 @@ import type {} from "dsh-better-sidebar/client/service";
 import studioStyles from "@molstudio/react/styles.css";
 import noticeStyles from "./notices.css";
 
+import { classifyTrajectoryFile, pairTrajectoryFiles } from "@molstudio/core";
 import { BIO_FORMATS, detectBioFile, type BioFormat } from "../shared/formats";
+import { createDshFileProvider } from "./file-provider";
 import { startAgentCommands } from "./agent-commands";
 import {
   ensureWorkspace,
@@ -45,7 +47,7 @@ import { formatLabel, t } from "./copy";
 import { BioFileView, StructureTabView } from "./file-view";
 import { BioViewerMarkIcon } from "./icons";
 import { activeLocale } from "./locale";
-import type { BioViewerPayload, MarkersPayload, ViewerPayload } from "./payload";
+import type { BioViewerPayload, MarkersPayload, TrajectoryPayload, ViewerPayload } from "./payload";
 import { BioWorkspace } from "./workspace";
 import { commandStudioFor } from "./workspaces";
 
@@ -137,6 +139,71 @@ function readBytes(
     ...(scope.cwd === undefined ? {} : { cwd: scope.cwd }),
     ...(signal === undefined ? {} : { signal }),
   });
+}
+
+/** The parent directory of a POSIX or Windows path, or `""` when none. */
+function parentDirOf(path: string): string {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (at <= 0) return at === 0 ? "/" : "";
+  return path.slice(0, at);
+}
+
+/**
+ * Auto-pair a clicked MD coordinate file with a sibling topology/structure in
+ * the same directory using `GET bioviewer/ls` (`ctx.fs.listDir`) and
+ * `@molstudio/core`'s `pairTrajectoryFiles`.
+ */
+async function loadTrajectoryPayload(
+  ctx: Context,
+  path: string,
+  scope: { sessionId: string; cwd?: string },
+  signal?: AbortSignal,
+): Promise<TrajectoryPayload> {
+  const coordName = baseName(path);
+  const coordInfo = classifyTrajectoryFile(coordName);
+  if (coordInfo === null || coordInfo.role !== "coordinates") {
+    throw new Error(`dsh-bioviewer: "${coordName}" is not a supported MD coordinate trajectory.`);
+  }
+  const provider = createDshFileProvider({ sessionId: scope.sessionId });
+  const dir = parentDirOf(path);
+  const listing = await provider.listDir(dir === "" ? scope.cwd : dir, signal);
+  const siblingModels = listing.entries.filter((entry) => {
+    if (entry.kind !== "file" || entry.path === path) return false;
+    try {
+      const info = classifyTrajectoryFile(entry.name);
+      return info?.role === "model";
+    } catch {
+      return false;
+    }
+  });
+  const paired = pairTrajectoryFiles([{ name: coordName, path }, ...siblingModels]);
+  const match = paired.pairs.find((pair) => pair.coordinates.path === path);
+  if (match === undefined) {
+    throw new Error(
+      `dsh-bioviewer: "${coordName}" requires a matching topology or structure file (.psf, .prmtop, .gro, .pdb) in the same folder, or open it from the workspace "+" -> Load trajectory dialog.`,
+    );
+  }
+  const [modelBytes, coordBytes] = await Promise.all([
+    readBytes(ctx, match.model.path, scope, signal),
+    readBytes(ctx, path, scope, signal),
+  ]);
+  const decoder = new TextDecoder();
+  return {
+    kind: "trajectory",
+    path,
+    title: detectBioFile(path)?.baseName ?? coordName,
+    model: {
+      label: match.model.name,
+      format: match.modelFormat,
+      data: match.modelIsBinary ? modelBytes.bytes : decoder.decode(modelBytes.bytes),
+    },
+    coordinates: {
+      label: coordName,
+      format: match.coordinatesFormat,
+      data: match.coordinatesIsBinary ? coordBytes.bytes : decoder.decode(coordBytes.bytes),
+    },
+    gzip: modelBytes.gzip || coordBytes.gzip,
+  };
 }
 
 /** Read one bio file and hand it to the Mol* viewer. */
@@ -332,24 +399,29 @@ function registerBioFileAction(ctx: Context): () => void {
       }
       const title = detected.baseName;
       try {
-        const { bytes, gzip } = await readBytes(ctx, context.path, scope);
-        const payload: ViewerPayload =
-          detected.format.kind === "markers"
-            ? {
-                kind: "markers",
-                path: context.path,
-                title,
-                sets: parseCmmMarkerSets(new TextDecoder().decode(bytes), title),
-                gzip,
-              }
-            : {
-                kind: "bytes",
-                path: context.path,
-                title,
-                format: detected.format,
-                bytes,
-                gzip,
-              };
+        let payload: ViewerPayload;
+        if (detected.format.kind === "trajectory") {
+          payload = await loadTrajectoryPayload(ctx, context.path, scope);
+        } else {
+          const { bytes, gzip } = await readBytes(ctx, context.path, scope);
+          payload =
+            detected.format.kind === "markers"
+              ? {
+                  kind: "markers",
+                  path: context.path,
+                  title,
+                  sets: parseCmmMarkerSets(new TextDecoder().decode(bytes), title),
+                  gzip,
+                }
+              : {
+                  kind: "bytes",
+                  path: context.path,
+                  title,
+                  format: detected.format,
+                  bytes,
+                  gzip,
+                };
+        }
         await openPayloadInWorkspace(workspace, payload, title);
       } catch (error) {
         context.fail(error instanceof Error ? error.message : String(error));
@@ -390,6 +462,7 @@ function registerAll(ctx: Context): void {
     // differs, because a marker model is data for a shape node rather than a
     // structure or a volume.
     const markers = format.kind === "markers";
+    const trajectory = format.kind === "trajectory";
 
     ctx.effect(
       () =>
@@ -402,7 +475,9 @@ function registerAll(ctx: Context): void {
           load: (path, scope, signal) =>
             markers
               ? loadMarkerPayload(ctx, path, scope, signal)
-              : loadBioPayload(ctx, format, path, scope, signal),
+              : trajectory
+                ? loadTrajectoryPayload(ctx, path, scope, signal)
+                : loadBioPayload(ctx, format, path, scope, signal),
           // Every payload variant carries a `kind`, so one component serves all
           // of them and `BioViewer` narrows the union.
           component: ({ customData, path, scope }) =>
@@ -438,7 +513,9 @@ function registerAll(ctx: Context): void {
           if (format === undefined) throw new Error(`dsh-bioviewer: unsupported file "${path}"`);
           return format.kind === "markers"
             ? loadMarkerPayload(ctx, path, scope, signal)
-            : loadBioPayload(ctx, format, path, scope, signal);
+            : format.kind === "trajectory"
+              ? loadTrajectoryPayload(ctx, path, scope, signal)
+              : loadBioPayload(ctx, format, path, scope, signal);
         },
         component: ({ customData, path, scope }) =>
           createElement(BioFileView, {

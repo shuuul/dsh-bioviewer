@@ -28,10 +28,10 @@
  * — matched on label *and* kind, so replacing a marker set can never delete a
  * structure that merely shares its name.
  */
-import type { MarkerSet } from "@molstudio/core";
+import type { CoordinatesFormat, MarkerSet, TrajectoryModelFormat } from "@molstudio/core";
 import { isBinaryCifFile } from "../shared/formats";
 import type { StructureSource } from "../shared/opens";
-import type { BioViewerPayload, MarkersPayload, StructurePayload, ViewerPayload } from "./payload";
+import type { BioViewerPayload, MarkersPayload, StructurePayload, TrajectoryPayload, ViewerPayload } from "./payload";
 
 /**
  * The slice of one Mol* object this adapter reads: enough to key a replacement.
@@ -70,6 +70,11 @@ export interface StudioLike {
   loadEmdb?(id: string): Promise<void>;
   /** `MolStudio.loadMarkers`: adds one parsed marker set as its own shape object. */
   loadMarkers?(set: MarkerSet): Promise<void>;
+  /** `MolStudio.loadTrajectory`: pairs a topology/structure with MD coordinates. */
+  loadTrajectory?(options: {
+    model: { data: string | Uint8Array; label: string; format: TrajectoryModelFormat };
+    coordinates: { data: string | Uint8Array; label: string; format: CoordinatesFormat };
+  }): Promise<unknown>;
 }
 
 /** One `TextDecoder` reused for every structure; `decode()` here is one-shot. */
@@ -112,6 +117,8 @@ export function loadIntoStudio(studio: StudioLike, payload: ViewerPayload, signa
       await loadDatabaseEntry(studio, payload);
     } else if (payload.kind === "markers") {
       await loadMarkerSets(studio, payload);
+    } else if (payload.kind === "trajectory") {
+      await loadTrajectoryEntry(studio, payload);
     } else {
       await loadByteFile(studio, payload);
     }
@@ -132,6 +139,11 @@ async function loadByteFile(studio: StudioLike, payload: BioViewerPayload): Prom
   if (format.kind === "markers") {
     throw new Error(
       `dsh-bioviewer: "${title}" is a marker file (${format.id}); marker files are rendered by the marker overlay, not by Mol*.`,
+    );
+  }
+  if (format.kind === "trajectory") {
+    throw new Error(
+      `dsh-bioviewer: "${title}" is a trajectory coordinate file (${format.id}); pair it with a topology/structure file (.psf, .prmtop, .gro, .pdb) to load.`,
     );
   }
   if (format.molstarFormat === "") {
@@ -207,6 +219,20 @@ async function loadMarkerSets(studio: StudioLike, payload: MarkersPayload): Prom
     [...labels].map((label) => ({ label, kind: "markers" })),
   );
   for (const set of payload.sets) await load(set);
+}
+
+/** The `kind: "trajectory"` route: pair topology + coordinates via `MolStudio.loadTrajectory`. */
+async function loadTrajectoryEntry(studio: StudioLike, payload: TrajectoryPayload): Promise<void> {
+  if (studio.loadTrajectory === undefined) {
+    throw new Error(
+      `dsh-bioviewer: this Mol* studio cannot load MD trajectories — loadTrajectory() is missing, so "${payload.title}" was not loaded.`,
+    );
+  }
+  await removeObjectsMatching(studio, [{ label: payload.title, kind: "structure" }]);
+  await studio.loadTrajectory({
+    model: payload.model,
+    coordinates: payload.coordinates,
+  });
 }
 
 /** The marker loader, or a clear error naming the missing method. */

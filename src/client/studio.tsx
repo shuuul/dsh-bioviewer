@@ -29,11 +29,12 @@
  * unload/HMR. An injection from this module would run at materialization
  * (before `apply()`), win the race, and then never be removed.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
 import { Studio } from "@molstudio/react";
 import type { MolStudio } from "@molstudio/core";
 import { formatLabel, type CopyKey, type CopyVars } from "./copy";
+import { createDshFileProvider } from "./file-provider";
 import { CloseIcon, ErrorIcon, RetryIcon, SpinnerIcon } from "./icons";
 import { loadIntoStudio } from "./load";
 import type { StudioLike } from "./load";
@@ -76,6 +77,10 @@ interface LoadAttempt {
  */
 export function BioViewer({ payload, theme, sessionId }: BioViewerProps): ReactElement {
   const { locale, onLocaleChange, t } = useViewerLocale();
+  const fileProvider = useMemo(
+    () => (sessionId === undefined ? undefined : createDshFileProvider({ sessionId })),
+    [sessionId],
+  );
   const [studio, setStudio] = useState<StudioLike | null>(null);
   const [studioError, setStudioError] = useState<string | null>(null);
   /** The newest *settled* attempt; the visible status is derived from it. */
@@ -182,6 +187,7 @@ export function BioViewer({ payload, theme, sessionId }: BioViewerProps): ReactE
           onLocaleChange={onLocaleChange}
           onReady={handleReady}
           onError={handleStudioError}
+          fileProvider={fileProvider}
           studioOptions={STUDIO_OPTIONS}
         />
         {overlay !== null && <div style={OVERLAY_STYLE}>{overlay}</div>}
@@ -256,6 +262,11 @@ function loadingDetail(payload: ViewerPayload, translate: Translate, locale: Stu
       return structureLoadingDetail(payload, translate);
     case "markers":
       return markersLoadingDetail(payload, translate);
+    case "trajectory":
+      return translate("load.trajectory", {
+        model: payload.model.label,
+        coordinates: payload.coordinates.label,
+      });
   }
 }
 

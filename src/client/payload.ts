@@ -1,4 +1,4 @@
-import type { MarkerSet } from "@molstudio/core";
+import type { CoordinatesFormat, MarkerSet, TrajectoryModelFormat } from "@molstudio/core";
 import type { StructureSource } from "../shared/opens";
 import type { BioFormat } from "../shared/formats";
 
@@ -64,5 +64,26 @@ export interface MarkersPayload {
   readonly gzip: boolean;
 }
 
+/**
+ * A paired MD trajectory (topology/structure + coordinates), resolved either by
+ * sibling auto-pairing when clicking a coordinate file or from an agent open.
+ */
+export interface TrajectoryPayload {
+  readonly kind: "trajectory";
+  readonly path: string;
+  readonly title: string;
+  readonly model: {
+    readonly label: string;
+    readonly format: TrajectoryModelFormat;
+    readonly data: string | Uint8Array;
+  };
+  readonly coordinates: {
+    readonly label: string;
+    readonly format: CoordinatesFormat;
+    readonly data: string | Uint8Array;
+  };
+  readonly gzip: boolean;
+}
+
 /** Everything a bio viewer component can be asked to render. */
-export type ViewerPayload = BioViewerPayload | StructurePayload | MarkersPayload;
+export type ViewerPayload = BioViewerPayload | StructurePayload | MarkersPayload | TrajectoryPayload;

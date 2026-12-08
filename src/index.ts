@@ -27,6 +27,7 @@
  */
 import type { Context } from "@deepseek-ai/cordis";
 import { CommandRegistry } from "./host/commands";
+import { registerFsRoutes } from "./host/fs-route";
 import { OpenRegistry } from "./host/registry";
 import { registerCommandRoutes, registerOpenRoute } from "./host/route";
 import { registerAnalysisTools, registerViewerTools } from "./host/tool";
@@ -69,6 +70,7 @@ export function apply(ctx: Context): void {
         registerAnalysisTools(scoped, commands),
         registerOpenRoute(scoped, opens),
         registerCommandRoutes(scoped, commands),
+        registerFsRoutes(scoped),
       ];
 
       let disposed = false;

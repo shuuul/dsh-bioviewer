@@ -6,7 +6,7 @@
  * wasm/worker URLs from `import.meta.url` and the DSH shell serves no sibling
  * assets (see the sync script's header and AGENTS.md).
  *
- * Source: @molstudio/core@0.3.5
+ * Source: @molstudio/core@0.3.6
  * surface    node_modules/@molstudio/core/dist/assets/molstudio-wasm-engine.wasm (674683 bytes)
  *            node_modules/@molstudio/core/dist/compute/worker.js + node_modules/@molstudio/core/dist/compute/wasm-core.js
  * metrics    node_modules/@molstudio/core/dist/assets/molstudio-metrics.wasm (673047 bytes)
@@ -19,7 +19,7 @@
  */
 
 /** Installed `@molstudio/core` version these assets were extracted from. */
-export const MOLSTUDIO_CORE_VERSION = "0.3.5";
+export const MOLSTUDIO_CORE_VERSION = "0.3.6";
 
 /** One embedded engine: wasm module plus the worker source(s) that drive it. */
 export interface MolStudioEngineAsset {

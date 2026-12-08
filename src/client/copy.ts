@@ -19,6 +19,7 @@ const EN = {
   "load.alphafold": "Downloading prediction {id} from AlphaFold DB.",
   "load.emdb": "Downloading map {id} from EMDB (author-recommended contour).",
   "load.markers": "Drawing {markers} markers and {links} links.",
+  "load.trajectory": "Pairing {model} with {coordinates}.",
   "notice.noData.title": "No data loaded",
   "notice.noData.body": "The viewer did not receive any bytes for {path}.",
   "notice.unknown.title": "Unknown structure",
@@ -45,6 +46,11 @@ const EN = {
   "format.gro": "GRO structure",
   "format.xyz": "XYZ coordinates",
   "format.cmm": "Chimera markers",
+  "format.xtc": "GROMACS XTC trajectory",
+  "format.trr": "GROMACS TRR trajectory",
+  "format.dcd": "DCD trajectory",
+  "format.nctraj": "AMBER NetCDF trajectory",
+  "format.lammpstrj": "LAMMPS trajectory",
 } as const;
 
 export type CopyKey = keyof typeof EN;
@@ -60,6 +66,7 @@ const ZH: { readonly [K in CopyKey]: string } = {
   "load.alphafold": "正在从 AlphaFold DB 下载预测 {id}。",
   "load.emdb": "正在从 EMDB 下载密度图 {id}（作者推荐等高线）。",
   "load.markers": "正在绘制 {markers} 个标记、{links} 条连接。",
+  "load.trajectory": "正在配对拓扑 {model} 与坐标轨迹 {coordinates}。",
   "notice.noData.title": "未加载数据",
   "notice.noData.body": "查看器没有收到 {path} 的任何字节。",
   "notice.unknown.title": "未知结构",
@@ -85,6 +92,11 @@ const ZH: { readonly [K in CopyKey]: string } = {
   "format.gro": "GRO 结构",
   "format.xyz": "XYZ 坐标",
   "format.cmm": "Chimera 标记",
+  "format.xtc": "GROMACS XTC 轨迹",
+  "format.trr": "GROMACS TRR 轨迹",
+  "format.dcd": "DCD 轨迹",
+  "format.nctraj": "AMBER NetCDF 轨迹",
+  "format.lammpstrj": "LAMMPS 轨迹",
 };
 
 const CATALOGS: Record<StudioLocale, { readonly [K in CopyKey]: string }> = {

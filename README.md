@@ -66,6 +66,11 @@
 | 小分子 | `gro` | `gro` |
 | 小分子 | `xyz` | `xyz` |
 | 标记模型 | `cmm` | MolStudio 画成球与管 |
+| MD 轨迹 | `xtc` | `xtc` |
+| MD 轨迹 | `trr` | `trr` |
+| MD 轨迹 | `dcd` | `dcd` |
+| MD 轨迹 | `nc`, `nctraj`, `ncdf` | `nctraj` |
+| MD 轨迹 | `lammpstrj` | `lammpstrj` |
 
 每个扩展名也都支持 `.gz`（`1abc.pdb.gz`、`map.mrc.gz` 等）。
 

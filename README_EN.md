@@ -92,6 +92,11 @@ closing a tab aborts in-flight fetches and rejects later loads with
 | Molecule | `gro` | `gro` |
 | Molecule | `xyz` | `xyz` |
 | Marker model | `cmm` | drawn by MolStudio as spheres and tubes |
+| MD trajectory | `xtc` | `xtc` |
+| MD trajectory | `trr` | `trr` |
+| MD trajectory | `dcd` | `dcd` |
+| MD trajectory | `nc`, `nctraj`, `ncdf` | `nctraj` |
+| MD trajectory | `lammpstrj` | `lammpstrj` |
 
 Every extension also works with a `.gz` suffix (`1abc.pdb.gz`, `map.mrc.gz`, …).
 

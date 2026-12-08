@@ -479,7 +479,7 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     const rec = makeCtx({ withSidebar: true, throwTab: `${pkg.name}:workspace`, throwFileAction: true });
     (clientModule.apply as (ctx: unknown) => void)(rec.ctx);
     expect(rec.tabs.map((tab) => tab.id)).toEqual([STRUCTURE_TAB_ID]);
-    expect(rec.viewers).toHaveLength(11);
+    expect(rec.viewers).toHaveLength(BIO_FORMATS.length + 1);
     expect(rec.effectLabels).toContain("dsh-bioviewer: agent opens");
     expect(rec.effectLabels).toContain("dsh-bioviewer: agent commands");
   });
@@ -525,7 +525,7 @@ describe("C4 registration wiring (real client source, fake ctx)", () => {
     expect(minted[0]).not.toBe(minted[1]);
     expect(minted.every((id) => id.startsWith(`${pkg.name}:structure`))).toBe(true);
 
-    expect(rec.viewers).toHaveLength(11);
+    expect(rec.viewers).toHaveLength(BIO_FORMATS.length + 1);
   });
 
   test("the file action pushes bio files into the workspace and stays out of the row", () => {
@@ -658,7 +658,7 @@ describe("C5 graceful degradation without betterSidebar", () => {
     expect(rec.tabs.map((tab) => tab.id).sort()).toEqual(
       [`${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
     );
-    expect(rec.viewers).toHaveLength(11);
+    expect(rec.viewers).toHaveLength(BIO_FORMATS.length + 1);
     expect(rec.registrationsOutsideEffect).toEqual([]);
   });
 
@@ -698,7 +698,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     expect(rec.tabs.map((tab) => tab.id).sort()).toEqual(
       [`${pkg.name}:structure`, `${pkg.name}:workspace`].sort(),
     );
-    expect(rec.viewers).toHaveLength(11);
+    expect(rec.viewers).toHaveLength(BIO_FORMATS.length + 1);
     expect(rec.fileActions).toHaveLength(1);
     expect(rec.effectLabels).not.toContain(POLLER_EFFECT);
     expect(rec.effectLabels).not.toContain(COMMAND_EFFECT);
@@ -713,7 +713,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
     expect(rec.effectLabels).toContain(COMMAND_EFFECT);
     expect(rec.tabs).toHaveLength(2);
-    expect(rec.viewers).toHaveLength(11);
+    expect(rec.viewers).toHaveLength(BIO_FORMATS.length + 1);
     // The poller effect must be disposable like every other effect.
     for (const dispose of rec.disposers) dispose();
     expect(rec.tabs.length + rec.viewers.length).toBe(0);
@@ -724,7 +724,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     const warnings = captureWarnings(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx));
     console.log(`[adv] getSnapshot-throws: effects=${JSON.stringify(rec.effectLabels)}, warnings=${warnings.length}`);
     expect(rec.tabs).toHaveLength(2);
-    expect(rec.viewers).toHaveLength(11);
+    expect(rec.viewers).toHaveLength(BIO_FORMATS.length + 1);
     // The poller still starts (the capability exists); the throw is caught per call.
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
     expect(rec.disposers.every((dispose) => typeof dispose === "function")).toBe(true);
@@ -738,7 +738,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     const warnings = captureWarnings(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx));
     console.log(`[adv] subscribe-throws: effects=${JSON.stringify(rec.effectLabels)}, warnings=${warnings.length}`);
     expect(rec.tabs).toHaveLength(2);
-    expect(rec.viewers).toHaveLength(11);
+    expect(rec.viewers).toHaveLength(BIO_FORMATS.length + 1);
     expect(rec.effectLabels).toContain(POLLER_EFFECT);
     // Whatever the loop did internally, `apply` returned a usable disposer set.
     for (const dispose of rec.disposers) dispose();
@@ -752,7 +752,7 @@ describe("ADVERSARIAL agent-open registration guard", () => {
     const warnings = captureWarnings(() => (clientModule.apply as (ctx: unknown) => void)(rec.ctx));
     console.log(`[adv] subscribe-nonfunction: effects=${JSON.stringify(rec.effectLabels)}, warnings=${warnings.length}`);
     expect(rec.tabs).toHaveLength(2);
-    expect(rec.viewers).toHaveLength(11);
+    expect(rec.viewers).toHaveLength(BIO_FORMATS.length + 1);
 
     // Disposing is where a non-function return used to bite: the loop stored
     // the return value as its unsubscribe handle and called it on teardown,
@@ -1325,7 +1325,7 @@ describe("ADVERSARIAL (label, kind) replacement key", () => {
     // matches may be replaced.
     const checked: string[] = [];
     for (const format of BIO_FORMATS) {
-      if (format.kind === "markers") continue; // never reaches the bytes route
+      if (format.kind === "markers" || format.kind === "trajectory") continue; // never reaches the bytes route
       const expected = format.kind === "volume" ? "volume" : "structure";
       const other = expected === "volume" ? "structure" : "volume";
       const { studio, objects, events } = makeKindStudio([

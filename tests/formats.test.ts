@@ -29,7 +29,16 @@ const EXPECTED: Readonly<Record<string, { id: string; kind: BioKind; molstarForm
   gro: { id: "gro", kind: "molecule", molstarFormat: "gro" },
   xyz: { id: "xyz", kind: "molecule", molstarFormat: "xyz" },
   cmm: { id: "cmm", kind: "markers", molstarFormat: "" },
+  xtc: { id: "xtc", kind: "trajectory", molstarFormat: "xtc" },
+  trr: { id: "trr", kind: "trajectory", molstarFormat: "trr" },
+  dcd: { id: "dcd", kind: "trajectory", molstarFormat: "dcd" },
+  nc: { id: "nctraj", kind: "trajectory", molstarFormat: "nctraj" },
+  nctraj: { id: "nctraj", kind: "trajectory", molstarFormat: "nctraj" },
+  ncdf: { id: "nctraj", kind: "trajectory", molstarFormat: "nctraj" },
+  lammpstrj: { id: "lammpstrj", kind: "trajectory", molstarFormat: "lammpstrj" },
 };
+
+const COORDINATE_FORMATS = new Set(["xtc", "trr", "dcd", "nctraj", "lammpstrj"]);
 
 /** Mol* `BuiltInTrajectoryFormat` ids (molstar 5.13.1). */
 const TRAJECTORY_FORMATS = new Set([
@@ -84,12 +93,12 @@ describe("BIO_EXTENSIONS", () => {
     expect([...BIO_EXTENSIONS]).toEqual(union);
   });
 
-  test("covers every contracted extension and holds exactly the 17 plain ones", () => {
+  test("covers every contracted extension and holds exactly the 24 plain ones", () => {
     for (const ext of Object.keys(EXPECTED)) {
       expect(BIO_EXTENSIONS).toContain(ext);
     }
     expect(new Set(BIO_EXTENSIONS)).toEqual(new Set(Object.keys(EXPECTED)));
-    expect(BIO_EXTENSIONS.length).toBe(17);
+    expect(BIO_EXTENSIONS.length).toBe(24);
   });
 
   test("has no gz entries: a `.gz` file's host-side extension is literally `gz`", () => {
@@ -133,6 +142,8 @@ describe("BIO_FORMATS", () => {
         expect(format.molstarFormat).toBe("");
       } else if (format.kind === "volume") {
         expect(VOLUME_FORMATS.has(format.molstarFormat)).toBe(true);
+      } else if (format.kind === "trajectory") {
+        expect(COORDINATE_FORMATS.has(format.molstarFormat)).toBe(true);
       } else {
         expect(TRAJECTORY_FORMATS.has(format.molstarFormat)).toBe(true);
       }

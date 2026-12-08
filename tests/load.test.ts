@@ -832,6 +832,11 @@ describe("format table coverage", () => {
         expect(studio.calls).toHaveLength(0);
         continue;
       }
+      if (format.kind === "trajectory") {
+        await expect(loadIntoStudio(studio, payload)).rejects.toThrow(/trajectory/i);
+        expect(studio.calls).toHaveLength(0);
+        continue;
+      }
 
       await loadIntoStudio(studio, payload);
       expect(studio.calls).toHaveLength(1);

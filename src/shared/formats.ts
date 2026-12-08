@@ -44,7 +44,7 @@
  */
 
 /** Which MolStudio entry point (or none) owns a format. */
-export type BioKind = "structure" | "volume" | "molecule" | "markers";
+export type BioKind = "structure" | "volume" | "molecule" | "markers" | "trajectory";
 
 export interface BioFormat {
   readonly id: string;
@@ -135,6 +135,41 @@ export const BIO_FORMATS: readonly BioFormat[] = Object.freeze<BioFormat[]>([
     molstarFormat: "",
     exts: ["cmm"],
     label: "Chimera markers",
+  },
+  {
+    id: "xtc",
+    kind: "trajectory",
+    molstarFormat: "xtc",
+    exts: ["xtc"],
+    label: "GROMACS XTC trajectory",
+  },
+  {
+    id: "trr",
+    kind: "trajectory",
+    molstarFormat: "trr",
+    exts: ["trr"],
+    label: "GROMACS TRR trajectory",
+  },
+  {
+    id: "dcd",
+    kind: "trajectory",
+    molstarFormat: "dcd",
+    exts: ["dcd"],
+    label: "DCD trajectory",
+  },
+  {
+    id: "nctraj",
+    kind: "trajectory",
+    molstarFormat: "nctraj",
+    exts: ["nc", "nctraj", "ncdf"],
+    label: "AMBER NetCDF trajectory",
+  },
+  {
+    id: "lammpstrj",
+    kind: "trajectory",
+    molstarFormat: "lammpstrj",
+    exts: ["lammpstrj"],
+    label: "LAMMPS trajectory",
   },
 ]);
 

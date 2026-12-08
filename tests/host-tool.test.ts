@@ -14,6 +14,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import { assertSupportedJsonSchema } from "@deepseek-ai/dsh-tools";
 import { apply } from "../src/index";
 import { COMMAND_WAIT_MS, CommandRegistry } from "../src/host/commands";
+import { FILE_ROUTE_PATH, LS_ROUTE_PATH } from "../src/host/fs-route";
 import { OpenRegistry } from "../src/host/registry";
 import {
   COMMAND_ROUTE_PATH,
@@ -997,7 +998,7 @@ describe("apply", () => {
     expect(bioOpen(host).name).toBe(BIO_OPEN_TOOL);
     expect(bioAdd(host).name).toBe(BIO_ADD_TOOL);
     expect(host.routes.map((route) => route.path).sort()).toEqual(
-      [OPEN_ROUTE_PATH, COMMAND_ROUTE_PATH, RESULT_ROUTE_PATH].sort(),
+      [OPEN_ROUTE_PATH, COMMAND_ROUTE_PATH, RESULT_ROUTE_PATH, LS_ROUTE_PATH, FILE_ROUTE_PATH].sort(),
     );
     expect(host.routes[0]?.path).toBe(OPEN_ROUTE_PATH);
     expect(typeof host.routes[0]?.handler).toBe("function");
@@ -1011,7 +1012,7 @@ describe("apply", () => {
     apply(host.ctx);
 
     expect(host.tools).toHaveLength(4);
-    expect(host.routes).toHaveLength(3);
+    expect(host.routes).toHaveLength(5);
     expect(host.effects).toHaveLength(1);
     expect(host.injectDeps).toEqual([["webServer", "tools"]]);
   });
@@ -1038,14 +1039,14 @@ describe("apply", () => {
 
     expect(host.effects).toHaveLength(1);
     expect(host.tools).toHaveLength(4);
-    expect(host.routes).toHaveLength(3);
+    expect(host.routes).toHaveLength(5);
     expect(host.infos.join("\n")).toContain("dsh-bioviewer");
 
     host.effects[0]?.();
-    // Routes go first (result, command, open), then the tools (align, measure,
+    // Routes go first (file, ls, result, command, open), then the tools (align, measure,
     // add, open): the reverse of the registration order.
     expect(host.unregistered).toEqual(["bio_align", "bio_measure", "bio_add", "bio_open"]);
-    expect(host.removed).toEqual([RESULT_ROUTE_PATH, COMMAND_ROUTE_PATH, OPEN_ROUTE_PATH]);
+    expect(host.removed).toEqual([FILE_ROUTE_PATH, LS_ROUTE_PATH, RESULT_ROUTE_PATH, COMMAND_ROUTE_PATH, OPEN_ROUTE_PATH]);
     // Unload must be idempotent: a second teardown must not double-dispose.
     host.effects[0]?.();
     expect(host.unregistered).toEqual(["bio_align", "bio_measure", "bio_add", "bio_open"]);
@@ -1064,8 +1065,8 @@ describe("apply", () => {
     expect(host.tools).toHaveLength(0);
     expect(host.routes).toHaveLength(0);
     expect(host.effects).toHaveLength(1);
-    // One warning per registration: two tools, two routes.
-    expect(host.warnings).toHaveLength(4);
+    // One warning per registration: two tools, three route groups.
+    expect(host.warnings).toHaveLength(5);
   });
 
   test("releases every parked poll on unload", async () => {
