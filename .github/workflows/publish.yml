@@ -49,8 +49,19 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           echo "value=$version" >> "$GITHUB_OUTPUT"
-          if ! git tag --points-at HEAD | grep -qx "v$version"; then
-            echo "::error::HEAD is not tagged v$version — push the tag before publishing"
+          tag="v$version"
+          if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::tag $tag does not exist — tag the release commit and push it first"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$tag" HEAD; then
+            echo "::error::$tag is not in this branch's history"
+            exit 1
+          fi
+          # Docs may land after the tag; code may not, or the tarball would not be
+          # the tree the tag names.
+          if ! git diff --quiet "$tag" HEAD -- src scripts package.json bun.lock cordis.patch.yml locale resources; then
+            echo "::error::code changed since $tag — tag the current commit before publishing"
             exit 1
           fi
           if npm view "dsh-bioviewer@$version" version >/dev/null 2>&1; then
