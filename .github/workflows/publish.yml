@@ -1,0 +1,71 @@
+name: Publish
+
+# Manual only, by policy (AGENTS.md "Releasing"): a release is a human decision,
+# and nothing here may fire on a push or a tag push. Consumers pin `vX.Y.Z`, so
+# the job refuses to publish a tree whose HEAD does not already carry that tag —
+# the tag and the tarball are then the same commit.
+#
+# Authentication is npm trusted publishing, not a token: the job holds
+# `id-token: write`, and the npm CLI (>= 11.5.1) exchanges that OIDC token for a
+# short-lived credential. The trusted-publisher entry on npmjs.com must name
+# exactly this file (`publish.yml`), this repository and this workflow's
+# environment (none).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # required for the OIDC exchange; without it npm falls back to a token and fails
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the tag guard below reads the tag on HEAD
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24" # trusted publishing needs Node >= 22.14 and npm >= 11.5.1
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      # No cache: a release build should not inherit a previous run's artifacts.
+      - run: bun install --frozen-lockfile
+
+      - name: Gate
+        run: bun run verify:fast
+
+      - name: Resolve the version, require its tag, skip an existing release
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          if ! git tag --points-at HEAD | grep -qx "v$version"; then
+            echo "::error::HEAD is not tagged v$version — push the tag before publishing"
+            exit 1
+          fi
+          if npm view "dsh-bioviewer@$version" version >/dev/null 2>&1; then
+            echo "dsh-bioviewer@$version is already on npm; nothing to publish"
+            echo "publish=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure npm >= 11.5.1
+        if: steps.version.outputs.publish == 'yes'
+        run: |
+          npm install --global npm@latest
+          npm --version
+
+      - name: Publish
+        if: steps.version.outputs.publish == 'yes'
+        run: npm publish --provenance
