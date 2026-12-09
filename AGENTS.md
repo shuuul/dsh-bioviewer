@@ -614,21 +614,35 @@ this one exists only to exercise the host half and is torn down immediately.
 
 ## Releasing
 
-There is **no release workflow**, by design: this repo has not opted into
-release-please. `lib/` is gitignored; `prepublishOnly` builds it before
+There is no version-deriving release automation (no release-please): the version
+is a human decision in `package.json`. Publishing itself **is** automated, by
+`.github/workflows/publish.yml`. `lib/` is gitignored; `prepublishOnly` builds it before
 `npm publish`. When a release is wanted, the manual sequence is:
 
 1. `bun run verify:fast` on a clean checkout, plus the full `bun test` suite.
 2. Bump `version` in `package.json` and commit it (`chore(release): vX.Y.Z`).
-3. Tag and push: `git tag vX.Y.Z && git push origin main --tags`.
-4. `npm publish` (the `files` list already ships `lib`, `src`, `cordis.patch.yml`,
-   `resources/img/icon.png`, `locale/*.json`, `README.md`, `README_EN.md` and `LICENSE`).
+3. Tag and push: `git tag -a vX.Y.Z -m … && git push origin main vX.Y.Z`.
+4. Run the **Publish** workflow (Actions → Publish → Run workflow). It re-runs
+   `verify:fast`, refuses a HEAD that does not carry `v<version>` (that check is
+   why the tag comes first), skips a version that is already on npm, and runs
+   `npm publish --provenance`.
+
+   It authenticates with **trusted publishing**, not a token: `id-token: write`
+   plus the trusted-publisher entry on npmjs.com, which must name exactly
+   `shuuul` / `dsh-bioviewer` / `publish.yml` and no environment. Two
+   consequences: renaming or moving the workflow file breaks publishing until
+   the npm entry is recreated, and the job needs npm >= 11.5.1 (it installs the
+   latest npm to be sure). Manual `npm publish` still works from a machine with a
+   token, but produces no provenance.
+
+   The published tarball's `files` list already ships `lib`, `src`, `cordis.patch.yml`,
+   `resources/img/icon.png`, `locale/*.json`, `README.md`, `README_EN.md` and `LICENSE`.
    Storefront shots in `docs/screenshots/` and `screenshots.json` are GitHub-only; they are not in the npm tarball. The 1024×1024 PNG is the same DNA-and-protein mark as BioViewer for VS Code and is what Plugin Manager draws; the sidebar draws a different asset on purpose — `resources/img/icon-tab.svg`, the MolStudio mark (a blue organic form with an orange core) from the MIT-licensed molstudio repository. The illustration survives at card size but turns into a speck at the 16–24 px a tab draws, while the geometric mark is built for that slot; both are the same product family, so keep them side by side rather than replacing one with the other.
 5. Consumers install with `dsh plugin --profile <name> add dsh-bioviewer@X.Y.Z`.
 
-Two constraints to preserve if automation is ever added: release workflows must
-be `workflow_dispatch`-only (never on push or tag push), and publishing should
-use npm trusted publishing rather than a long-lived token. Note also the
+Two constraints to preserve: the publish workflow must stay `workflow_dispatch`-only
+(never on push or tag push), and it must keep using trusted publishing rather than
+a long-lived token. Note also the
 marketplace manifest rules the plugin already satisfies — `dependencies` /
 `peerDependencies` / `optionalDependencies` must never contain the unscoped
 `cordis` package, and `scripts` must not contain install-time hooks.
