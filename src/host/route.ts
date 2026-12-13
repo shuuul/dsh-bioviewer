@@ -14,13 +14,15 @@
  * it expires, so an idle sidebar parks one request instead of holding a socket.
  *
  * The response envelope is better-sidebar's (`{ ok: true, value }` /
- * `{ ok: false, error }`), and so is the auth fence:
- * `ctx.connection.requestRejection(req) === undefined` is the only thing that
- * admits a request, because Host/Origin and browser authentication are the
- * host's decision, never a plugin's
- * (`node_modules/dsh-better-sidebar/src/index.ts:1411`). The fence runs before
- * the method, URL or body is read: an unfenced route is reachable by any page
- * that can reach the port.
+ * `{ ok: false, error }`). Admission belongs to the host, not to this plugin:
+ * since DSH 0.3.0 the webserver authorizes every request **before** its handler
+ * runs (`auth` defaults to `'required'`,
+ * `@deepseek-ai/dsh-host-webserver/src/index.ts:635-646`) and answers `401
+ * unauthorized` itself, so a handler that runs at all was already admitted.
+ * 0.3.0 also deleted `ctx.connection.requestRejection()`, which the old local
+ * fence called (the connection service now exposes `admit(request):
+ * PeerAdmission`). Do not reintroduce an in-handler fence: the host owns this
+ * decision, and a second copy only goes stale.
  *
  * The paths are registered without a leading-slash URL on the client side (see
  * `src/client/transport.ts`) so they survive a reverse proxy that mounts the
@@ -64,19 +66,6 @@ export const OPEN_HOLD_MS = 25_000;
  */
 export const COMMAND_HOLD_MS = 25_000;
 
-/**
- * The host request-admission face these routes fence against.
- *
- * Structural, and declared locally on purpose: the service is provided by the
- * host's connection layer, and no installed `@deepseek-ai/*` package augments
- * `ctx` with it, so there is no type to import. This mirrors better-sidebar's
- * own structural declaration
- * (`dsh-better-sidebar/src/context-types.ts:120-123`).
- */
-interface ConnectionFace {
-  requestRejection(request: { headers: Record<string, string | string[] | undefined> }): 401 | 403 | undefined;
-}
-
 /** The failure envelope every rejection answers with. */
 function errorBody(code: string, message: string): { ok: false; error: { code: string; message: string } } {
   return { ok: false, error: { code, message } };
@@ -99,25 +88,6 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
 }
 
 /**
- * Apply the host's own admission policy.
- *
- * A host that cannot answer the policy question cannot admit the request
- * either, so a missing `connection` service is a 403 rather than an open door.
- *
- * @returns `true` when the request may proceed; `false` after a 403 was written.
- */
-function admit(ctx: Context, req: IncomingMessage, res: ServerResponse): boolean {
-  // Fence FIRST, before the method, the URL or anything else is read.
-  const connection = ctx.get("connection") as ConnectionFace | undefined;
-  const rejection = connection === undefined ? 403 : connection.requestRejection(req);
-  if (rejection !== undefined) {
-    writeJson(res, 403, errorBody("forbidden", "forbidden"));
-    return false;
-  }
-  return true;
-}
-
-/**
  * Whether a request targets exactly one route.
  *
  * `kind: 'prefix'` also matches `<path>/<anything>`; only the route itself is a
@@ -134,7 +104,7 @@ function isExactPath(url: URL, path: string): boolean {
  * A host without a web server (a stripped-down composition) is logged and
  * skipped rather than thrown at, so the plugin's other half still mounts.
  *
- * @param ctx - host plugin context (carries `webServer` and `connection`).
+ * @param ctx - host plugin context (carries `webServer`).
  * @param registry - the open-request registry the poll waits on.
  * @returns a disposer that removes the route.
  */
@@ -151,8 +121,6 @@ export function registerOpenRoute(ctx: Context, registry: OpenRegistry): () => v
     kind: "prefix",
     path: OPEN_ROUTE_PATH,
     handler: async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-      if (!admit(ctx, req, res)) return;
-
       if (req.method !== "GET") {
         writeJson(res, 405, errorBody("method-error", "method not allowed"));
         return;
@@ -236,7 +204,7 @@ async function readJsonBody(req: IncomingMessage): Promise<BodyRead> {
  * a command poll without a result route would hand the client work whose answer
  * has nowhere to go.
  *
- * @param ctx - host plugin context (carries `webServer` and `connection`).
+ * @param ctx - host plugin context (carries `webServer`).
  * @param registry - the command registry the poll and the result route share.
  * @returns a disposer that removes both routes.
  */
@@ -254,8 +222,6 @@ export function registerCommandRoutes(ctx: Context, registry: CommandRegistry): 
     kind: "prefix",
     path: COMMAND_ROUTE_PATH,
     handler: async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-      if (!admit(ctx, req, res)) return;
-
       if (req.method !== "GET") {
         writeJson(res, 405, errorBody("method-error", "method not allowed"));
         return;
@@ -299,8 +265,6 @@ export function registerCommandRoutes(ctx: Context, registry: CommandRegistry): 
     kind: "prefix",
     path: RESULT_ROUTE_PATH,
     handler: async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-      if (!admit(ctx, req, res)) return;
-
       if (req.method !== "POST") {
         writeJson(res, 405, errorBody("method-error", "method not allowed"));
         return;

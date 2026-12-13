@@ -50,7 +50,7 @@
 
 ## 安装
 
-需要 **DSH 0.2.2-rc.5** 或更新版本（`cordis` 4.1.0、Node.js 24.9+），以及 **dsh-better-sidebar 0.33.0** 或更新版本（插件声明 `>=0.30.0 <0.34.0`）。
+需要 **DSH 0.3.0-rc.1** 或更新版本（`cordis` 4.2.0、Node.js 24.22.3+，客户端跑 React 19.3），以及 **dsh-better-sidebar 0.34.0** 或更新版本（插件声明 `>=0.34.0 <0.35.0`）。
 
 ```sh
 dsh plugin --profile web add dsh-bioviewer

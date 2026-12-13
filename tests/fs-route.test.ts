@@ -37,8 +37,9 @@ function makeFakeReq(url: string, method = "GET"): IncomingMessage {
 }
 
 describe("host fs routes (ctx.fs)", () => {
-  test("lists directories and streams bytes through ctx.fs with auth fencing", async () => {
+  test("lists directories and streams bytes through ctx.fs", async () => {
     const routes: CapturedRoute[] = [];
+    const readKeys: string[] = [];
     const fakeFs = {
       async resolve(path: string, opts?: { cwd?: string }) {
         const resolved = path === "." ? (opts?.cwd ?? "/work") : path.startsWith("/") ? path : `${opts?.cwd ?? "/work"}/${path}`;
@@ -63,10 +64,10 @@ describe("host fs routes (ctx.fs)", () => {
       },
     };
 
-    let rejectAuth: 403 | undefined;
     const ctx = {
       logger: { warn: () => {} },
       get(key: string) {
+        readKeys.push(key);
         if (key === "webServer") {
           return {
             register(route: CapturedRoute) {
@@ -75,7 +76,6 @@ describe("host fs routes (ctx.fs)", () => {
             },
           };
         }
-        if (key === "connection") return { requestRejection: () => rejectAuth };
         if (key === "fs") return fakeFs;
         if (key === "sessions") return { get: (id: string) => (id === "s1" ? { header: { cwd: "/work/sim" } } : undefined) };
         return undefined;
@@ -85,13 +85,6 @@ describe("host fs routes (ctx.fs)", () => {
     const dispose = registerFsRoutes(ctx);
     const lsRoute = routes.find((r) => r.path === LS_ROUTE_PATH)!;
     const fileRoute = routes.find((r) => r.path === FILE_ROUTE_PATH)!;
-
-    // Auth fence rejects first.
-    rejectAuth = 403;
-    const denied = makeFakeRes();
-    await lsRoute.handler(makeFakeReq(`${LS_ROUTE_PATH}?sessionId=s1`), denied as unknown as ServerResponse);
-    expect(denied.status).toBe(403);
-    rejectAuth = undefined;
 
     // Directory listing resolves against session cwd.
     const lsRes = makeFakeRes();
@@ -113,6 +106,11 @@ describe("host fs routes (ctx.fs)", () => {
     const bigRes = makeFakeRes();
     await fileRoute.handler(makeFakeReq(`${FILE_ROUTE_PATH}?sessionId=s1&path=huge.xtc`), bigRes as unknown as ServerResponse);
     expect(bigRes.status).toBe(413);
+
+    // Admission is the host webserver's job: it authorizes a route before the
+    // handler runs and 0.3.0 deleted `connection.requestRejection()`, so these
+    // routes must never consult the connection service.
+    expect(readKeys).not.toContain("connection");
 
     dispose();
   });

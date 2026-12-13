@@ -111,7 +111,7 @@ mounted. Both end at `MolStudio`.
 | `src/host/target.ts` | Pure target → `OpenRequest` mapping (no cordis, no DSH imports, so it tests alone). |
 | `src/host/registry.ts` | Per-session open queue + parked long-poll waiters (consume-once, bounded). |
 | `src/host/commands.ts` | Per-session analysis command queue + awaited results; mints ids, enforces the budget and the never-polled grace. |
-| `src/host/route.ts` | The fenced `GET /bioviewer/open`, `GET /bioviewer/command` polls and the `POST /bioviewer/result` answer. |
+| `src/host/route.ts` | The `GET /bioviewer/open`, `GET /bioviewer/command` polls and the `POST /bioviewer/result` answer. |
 | `src/client/index.tsx` | **Client half entry.** Registers the viewers (trajectory coordinates included), the compressed-file sniffer, the structure/workspace tabs and the "open in workspace" file action. Owns stylesheet injection and the host-route resolver. |
 | `src/client/agent-opens.ts` | The poll loop that receives agent opens/adds and dispatches them: workspace tab for `open`, active workspace studio for `add`, per-file fallback. |
 | `src/client/agent-commands.ts` | The command poll loop: resolves labels against the live studio, calls MolStudio and posts the numbers back. |
@@ -119,7 +119,7 @@ mounted. Both end at `MolStudio`.
 | `src/client/workspace.tsx` | `BioWorkspace`: the body of the single sidebar tab, one `<StudioWorkspace>` per session with the engine/theme/locale wiring and the registry callbacks. |
 | `src/client/workspaces.ts` | Per-session registry of the live workspace: add a MolStudio tab, follow the active studio, wait (bounded) for the tab to mount; `commandStudioFor` prefers it over the per-file registry. |
 | `src/client/transport.ts` | Prefix-safe URL resolution for this plugin's own host routes. |
-| `src/host/fs-route.ts` | The fenced `GET bioviewer/ls` (one directory level) and `GET bioviewer/file` (bounded bytes) on `ctx.fs`, i.e. the host side of the file provider. |
+| `src/host/fs-route.ts` | The `GET bioviewer/ls` (one directory level) and `GET bioviewer/file` (bounded bytes) on `ctx.fs`, i.e. the host side of the file provider. |
 | `src/client/file-provider.ts` | `HostFileProvider` adapter over those two routes, handed to `<Studio fileProvider>` and `<StudioWorkspace fileProvider>`. |
 | `src/client/trajectory.ts` | `pairTrajectoryPayload`: coordinate file + sibling topology, shared by the file viewer and an agent open. |
 | `src/client/paths.ts` | `baseName` / `parentDirOf`, separator-agnostic (Windows drive paths arrive with backslashes). |
@@ -151,8 +151,8 @@ These were read out of the installed `dsh-better-sidebar` and
 
 2. **Viewer `exts` are matched against the LAST dot segment.** `extOf()` in
    `dsh-better-sidebar/src/client/paths.ts:105` returns
-   `path.slice(lastIndexOf('.') + 1).toLowerCase()`, and 0.33 adds a guard that
-   returns `''` when the slice still contains a separator: a dot in a directory
+   `path.slice(lastIndexOf('.') + 1).toLowerCase()`, and 0.33 added (0.34 keeps)
+   a guard that returns `''` when the slice still contains a separator: a dot in a directory
    name is not an extension, so `/data/dir.name/file` yields `''`. `1abc.pdb.gz`
    therefore has extension **`gz`**, not `pdb.gz`. Consequences:
    - never put a compound `"pdb.gz"` in a descriptor's `exts` — it can never match;
@@ -170,9 +170,14 @@ These were read out of the installed `dsh-better-sidebar` and
    Keep the external list exactly `react`, `react-dom`, `react-dom/client`,
    `react/jsx-runtime` — everything else (Mol\*, MolStudio) is bundled.
 
-4. **The host's React is 18.3.1.** `@molstudio/react` declares a React 19 peer,
-   but its code uses only React 18 APIs (`useId`, `useSyncExternalStore`, …).
-   Do not introduce a React 19-only API.
+4. **The host's client runs React 19.3.1.** The shell's
+   `@deepseek-ai/dsh-client-ui-react` provides `react`, `react/jsx-runtime`,
+   `react-dom`, `react-dom/client` and `@tanstack/react-virtual` from the shared
+   module table, and DSH 0.3.0 no longer supports React 18. The components here
+   use APIs that exist in both (`useId`, `useSyncExternalStore`, `useRef`
+   with an argument), so nothing had to move; a React 19 removal
+   (`ReactDOM.render`, `findDOMNode`, `defaultProps`, string refs) would break
+   them, and the MV3-era `JSX` global is gone from the type surface.
 
 5. **A native tab body is a fixed-height block scroller, not a flex container.**
    Every component root needs `height: 100%; min-height: 0`.
@@ -189,7 +194,7 @@ These were read out of the installed `dsh-better-sidebar` and
    against the stream origin is blocked by CORS. That failure is silent: the
    loop throws into `console.warn`, the host reports "no client has ever
    polled", and the file viewers keep working because they go through
-   better-sidebar's own resolver (`hostHttpBase()`, read out of 0.33 — see
+   better-sidebar's own resolver (`hostHttpBase()`, read out of 0.34 — see
    `src/client/transport.ts`).
 
 7. **Better-sidebar is an optional peer.** It must never appear in a static
@@ -442,14 +447,36 @@ These were read out of the installed `dsh-better-sidebar` and
 
 ## DSH version coupling
 
-The repo targets **DSH 0.2.2-rc.5**, the runtime inside the desktop app:
-`@deepseek-ai/*` devDependencies are `^0.2.2-rc.5`, the
-`@deepseek-ai/dsh-tools` **peer** floor is `^0.2.2-rc.5`, the
-`@deepseek-ai/cordis` peer is `^4.1.0` (the host's own cordis), and `engines.node`
-is `>=24.9` (the host's own minimum). The optional `dsh-better-sidebar` peer spans
-every version the code supports (`>=0.30.0 <0.34.0`, tested against **0.33.0**).
-The rc.1 → rc.5 hops and the 0.30.1 → 0.33.0 sidebar hop surfaced two resolution
-traps, one stricter host registration and two shell facts worth pinning:
+The repo targets **DSH 0.3.0-rc.1**, the runtime inside the desktop app:
+`@deepseek-ai/*` devDependencies are `^0.3.0-rc.1`, `engines.dsh` is
+`^0.3.0-rc.1` (when it is present it decides **alone** — DSH then ignores every
+`@deepseek-ai/*` peer range), the `@deepseek-ai/dsh-tools` **peer** floor is
+`^0.3.0-rc.1`, the `@deepseek-ai/cordis` peer is `^4.2.0` (0.3.0's own cordis),
+and `engines.node` is `>=24.22.3` (the host's own floor:
+`^24.22.3 || >=26.13.1`). The optional `dsh-better-sidebar` peer spans
+`>=0.34.0 <0.35.0`, tested against **0.34.0** — the first release whose own
+`engines.dsh` (`>=0.3.0-rc.1 <0.4.0`) admits this host. **0.33.0 is refused on
+0.3.0**: its row never reaches `active`, `ctx.betterSidebar` never exists, and
+the plugin silently degrades to "viewers not registered" even when its own
+version check passes.
+
+The 0.2.2 → 0.3.0 hop and the 0.30.1 → 0.34.0 sidebar hops surfaced two
+resolution traps, one stricter host registration, one **deleted host API**, one
+React runtime swap and two registry facts worth pinning:
+
+- **Admission is the host's, and 0.3.0 moved it.** `ctx.connection` no longer has
+  `requestRejection()`; it exposes `admit(request): PeerAdmission` (`{ peer }` or
+  `{ rejection: 401 | 403 | 503 }`). More importantly the webserver authorizes
+  every route **before** its handler runs (`auth` defaults to `'required'`,
+  `@deepseek-ai/dsh-host-webserver/src/index.ts:635-646`) and answers `401
+  unauthorized` itself. The five routes here therefore carry **no fence**: a
+  handler that runs was already admitted, and the old in-handler fence did not
+  merely become redundant — it threw `TypeError` on **every** request, because
+  the method it called was gone. `tests/host-tool.test.ts` and
+  `tests/fs-route.test.ts` pin the new rule by asserting the plugin never reads
+  `connection`. Consequence for verification below: a request without a cookie
+  is now refused by the shell before our code, so it no longer proves that a
+  route registered.
 
 - **A pre-release does not satisfy a plain caret range of an older series.**
   `^0.2.1-rc.1` does *not* admit `0.2.2-rc.1`: npm only lets a pre-release match a
@@ -458,8 +485,10 @@ traps, one stricter host registration and two shell facts worth pinning:
   source-compatible — otherwise a package manager that enforces peers rejects the
   plugin on the very host the repo tests against. `tests/contract.test.ts` pins
   this: every declared peer range must admit the version CI actually installs.
-  Within one series the rule is friendlier: `^0.2.2-rc.5` admits `0.2.2` when it
-  ships, and the sidebar's `^0.2.2-rc.2` peers admit rc.5.
+  Within one series the rule is friendlier: `^0.3.0-rc.1` admits `0.3.0` when it
+  ships, but it does **not** admit `0.2.2` or `0.4.0` — which is exactly the
+  refusal this repo hit after the desktop app moved from 0.2.2-rc.5 to
+  0.3.0-rc.1 with `@deepseek-ai/dsh-tools: ^0.2.2-rc.5` still in the manifest.
 - **One `cordis` copy is what the typecheck needs.** `dsh-better-sidebar` 0.28.2
   declared its DSH peers as `^0.2.1-rc.1`, which excludes the 0.2.2 pre-releases,
   so bun nested a full 0.2.1 closure — its own `@deepseek-ai/cordis` included —
@@ -468,58 +497,67 @@ traps, one stricter host registration and two shell facts worth pinning:
   merged into that nested copy while `src/client/index.tsx` imported the hoisted
   one, so the augmentation silently disappeared and `tsc` reported `Property
   'betterSidebar' does not exist on type 'Context'` (a temporary `tsconfig.json`
-  `paths` remap papered over it). 0.30.1 fixed that, and **0.33.0 keeps it fixed**
-  (peers `^0.2.2-rc.2`, which admit rc.5; the remap is gone). If a future pin
+  `paths` remap papered over it). 0.30.1 fixed that, and **0.34.0 keeps it fixed**
+  (peers `^0.3.0-rc.1` plus `cordis ^4.2.0`, which admit the host; the remap is
+  gone, and `node_modules/dsh-better-sidebar/node_modules/@deepseek-ai/` no
+  longer exists). If a future pin
   reintroduces a closure that excludes the host's version, check
   `node_modules/dsh-better-sidebar/node_modules/@deepseek-ai/` before reaching for
   `paths`; the honest fix is a sidebar release whose ranges admit the host.
-- **`ToolsService.register` got stricter.** 0.2.2 throws unless the tool declares
+- **`ToolsService.register` is strict.** 0.2.2 made it throw unless the tool declares
   `output { schema, render }` and the compiled schema stays inside the enforced
   JSON-Schema subset (object nodes need explicit `additionalProperties`; in the
   author DSL every output property carries `required: true`, which `defineTool`
   compiles to a root `required` array). The plugin already complies, but a fake
   ctx cannot observe that throw, so `tests/host-tool.test.ts` validates the
   captured definitions with the installed `assertSupportedJsonSchema`, and a real
-  host run remains the gate after touching `src/host/tool.ts`.
-- **The client shell contract did not move.** The 0.2.2-rc.5 shell still installs
-  factories via `window.__ModuleLoader__.load({ id, factory })` and still ships
-  React 18.3.1. Its seed table still has **11** module-table entries — the four
-  React specifiers our bundle keeps external (`react`, `react-dom`,
-  `react-dom/client`, `react/jsx-runtime`) plus `@deepseek-ai/cordis`, `zod`,
-  `@tanstack/react-virtual`, `@deepseek-ai/dsh-client-store`,
-  `@deepseek-ai/dsh-client-ui-slots`, `@deepseek-ai/dsh-client-ui-primitives` and
-  `@deepseek-ai/dsh-client-ui-dockkit` (the `YZ()` table in
-  `@deepseek-ai/dsh-web-frontend/dist/assets/index-*.js`). Our external list does
-  not change; the extra seeds are what keep `dsh-better-sidebar` loadable — it
-  requires `@deepseek-ai/dsh-client-ui-primitives`, which is a seed word but not a
-  boot row. The manifest schema is still `manifestVersion: 1` with
-  `dsh.client.platform: "web"`; 0.2.2 only adds optional fields. No client code
-  change was needed for the host bump.
+  host run remains the gate after touching `src/host/tool.ts`. 0.3.0 only adds
+  optional definition fields (`guidance`, `host`); `register(tool)` and the
+  `output` contract are unchanged, and `host` stays unset on purpose — these
+  tools talk to the browser, not to a selected execution host.
+- **The client shell contract moved once — React, not the loader.** The 0.3.0
+  shell still installs factories via
+  `window.__ModuleLoader__.load({ id, deps, factory, provides, chunk })` (the last
+  three are new; a single-file bundle like ours omits them), and the four React
+  specifiers our bundle keeps external are still provided by
+  `@deepseek-ai/dsh-client-ui-react` — now at **React 19.3.1**, with
+  `@tanstack/react-virtual` provided beside them. Our external list is unchanged;
+  the components and the tests were what had to follow the runtime (the global
+  `IS_REACT_ACT_ENVIRONMENT` flag, React 19 types, `react-test-renderer` 19 —
+  which still exports `act`/`create` and prints a one-line deprecation notice
+  that `tests/viewer.test.ts` filters). The manifest schema is still
+  `manifestVersion: 1` with `dsh.client.platform: "web"`; a **version check** was
+  the only thing that refused this plugin on 0.3.0, the manifest itself parsed.
 - **The sidebar's viewer registry grew, and its matcher was renamed.** 0.33.0's
-  `builtinViewers` is now `markdown`, `html`, **`jsonl`**, **`media`**, `code`
+  `builtinViewers` is `markdown`, `html`, **`jsonl`**, **`media`**, `code`
   (`tests/registration.test.ts` and `tests/contract.test.ts` reserve all five; a
-  test that still expected three would fail). Its `matchFileViewer` still derives
-  the extension from the **last** dot segment, but esbuild now renames that helper
-  to `extOf$1` because a second, unrelated `extOf` lives in the media-preview
-  code, so a harness that binds a hardcoded `extOf` gets
-  `ReferenceError: extOf$1 is not defined`. `tests/registration.test.ts` reads the
-  helper's name out of the shipped function and binds whatever it finds — keep it
-  that way. `HOST_OWNED_EXTS` and every used method
-  (`registerFileViewer`, `registerTab`, `getSnapshot`, `subscribeState`,
-  `hostRouteUrl`, `openFile`, `openTab`) are unchanged; 0.33 only adds file/tab
-  actions, `multiple` native tabs and `EditorToolbarControls.search`.
+  test that still expected three would fail), and 0.34.0 keeps that set. Its
+  `matchFileViewer` still derives the extension from the **last** dot segment,
+  but esbuild renames that helper to `extOf$1` because a second, unrelated
+  `extOf` lives in the media-preview code, so a harness that binds a hardcoded
+  `extOf` gets `ReferenceError: extOf$1 is not defined`.
+  `tests/registration.test.ts` reads the helper's name out of the shipped
+  function and binds whatever it finds — keep it that way. Every method used here
+  is unchanged in 0.34.0 (`registerFileViewer`, `registerTab`,
+  `registerFileAction`, `getSnapshot`, `subscribeState`, `hostRouteUrl`,
+  `openFile`, `openTab`), `FileViewerDescriptor` and `FileViewerProps` are
+  identical to 0.33.0, and `TabDescriptor` only gains an optional `nativeKind`.
+  0.34.0's own additions are the `clues` and `windows` faces, `treeToolbarActions`
+  and `treeDocks`.
 
 ## Verifying on a real host
 
-The host must be **0.2.2-rc.5 or newer** (`dsh --version`). Unit tests with a fake
+The host must be **0.3.0-rc.1 or newer** (`dsh --version`). Unit tests with a fake
 ctx cannot see ordering, activation or HTTP behaviour.
 The cheap end-to-end check uses a **throwaway** `DSH_HOME` so the user's
-`~/.dsh` is never touched:
+`~/.dsh` is never touched. Inside the desktop app `dsh` is not on `PATH`: run the
+same CLI through the app binary with
+`ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" "$DSH_INSTALL_DIR/lib/bin.js"`.
 
 ```sh
 export DSH_HOME=/tmp/dsh-verify && mkdir -p "$DSH_HOME"
 dsh plugin --profile web add "link:$PWD"        # auto-appends from dsh.bundle.patch
-dsh plugin --profile web add dsh-better-sidebar@0.33.0
+dsh plugin --profile web add dsh-better-sidebar@0.34.0
 dsh --profile web --dump-config | grep -A2 dsh-bioviewer   # row composed?
 dsh --profile web --no-open --port 59391        # background job; read the token URL
 ```
@@ -530,13 +568,12 @@ Then, with the token exchanged for a cookie:
 | --- | --- |
 | `GET /` | 200; `window.__DSH_BOOT__` contains a `dsh-bioviewer` row |
 | `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, ~6.8 MB |
-| `GET /bioviewer/open?sessionId=x` (no cookie) | **403 with our JSON body** — a bare 404 means the route never registered |
-| `GET /bioviewer/open?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"request":null}}` |
+| any `/bioviewer/*` (no cookie) | `401 unauthorized` (text/plain) from the **shell**, which admits every route before its handler — it therefore says nothing about our routes |
+| `GET /bioviewer/open?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"request":null}}` — with a cookie this is the only probe that proves the route registered |
 | `GET /bioviewer/open` (no sessionId) | `400` `bad-request` |
 | `GET /bioviewer/command?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"command":null}}` |
-| `POST /bioviewer/result` (no cookie) | **403** with our JSON body |
 | `POST /bioviewer/result` (cookie, malformed body) | `400` `bad-request` |
-| `GET /bioviewer/ls?sessionId=x&path=<dir>` (cookie) | `200` one directory level; **a 404 means the `ctx.fs` routes never registered** |
+| `GET /bioviewer/ls?sessionId=x&path=<dir>` (cookie) | `200` one directory level; a missing route answers the SPA's HTML instead of our envelope |
 | `GET /bioviewer/ls?sessionId=x` (cookie, no path) | resolves the session cwd |
 | `GET /bioviewer/file?sessionId=x&path=<file>` (cookie) | the file's bytes, `maxBytes`-bounded |
 | `GET /bioviewer/file?sessionId=x&path=<outside the workspace>` | an error envelope, never a silent empty body |

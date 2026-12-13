@@ -147,6 +147,13 @@ interface Harness {
   /** Every dependency list `ctx.inject` was called with, in call order. */
   readonly injectDeps: string[][];
   /**
+   * Services the plugin asked for through `ctx.get`, in call order. Admission
+   * is the host webserver's job since DSH 0.3.0 (its `auth` defaults to
+   * `'required'` and it answers before the handler runs), so these routes must
+   * never read the connection service.
+   */
+  readonly readServices: string[];
+  /**
    * Ordering log: `inject:<deps>` when `ctx.inject` is called, `register-tool`
    * and `register-route` when a registration reaches the fake service. This is
    * what pins "registration happens inside the injected callback, never at
@@ -161,7 +168,6 @@ interface HostOptions {
   /** `false` omits the service, i.e. a host that does not provide it. */
   readonly tools?: boolean;
   readonly webServer?: boolean;
-  readonly connection?: unknown;
   readonly workingDirectory?: unknown;
   /**
    * Model the real host: `get()` sees no service until `ctx.inject` runs its
@@ -225,7 +231,6 @@ function fakeHost(options: HostOptions = {}): Harness {
       },
     };
   }
-  if (options.connection !== undefined) provided["connection"] = options.connection;
   if (options.workingDirectory !== undefined) provided["workingDirectory"] = options.workingDirectory;
 
   const logger = {
@@ -236,7 +241,11 @@ function fakeHost(options: HostOptions = {}): Harness {
       warnings.push(args.map(String).join(" "));
     },
   };
-  const get = (name: string): unknown => (servicesUp ? provided[name] : undefined);
+  const readServices: string[] = [];
+  const get = (name: string): unknown => {
+    if (servicesUp) readServices.push(name);
+    return servicesUp ? provided[name] : undefined;
+  };
   const effect = (execute: () => () => void): (() => void) => {
     effects.push(execute());
     return () => {};
@@ -274,6 +283,7 @@ function fakeHost(options: HostOptions = {}): Harness {
     effects,
     injectDeps,
     events,
+    readServices,
     provideServices: () => {
       for (const run of pending.splice(0)) run();
     },
@@ -676,8 +686,8 @@ describe("bio_add execute", () => {
 // ── the route ───────────────────────────────────────────────────────────────
 
 describe("open route registration", () => {
-  test("registers one fenced prefix route at the client's path", () => {
-    const host = fakeHost({ connection: { requestRejection: () => undefined } });
+  test("registers one prefix route at the client's path", () => {
+    const host = fakeHost();
     registerOpenRoute(host.ctx, new OpenRegistry());
     expect(host.routes).toHaveLength(1);
     expect(host.routes[0]?.kind).toBe("prefix");
@@ -695,7 +705,7 @@ describe("open route registration", () => {
   });
 
   test("returns the route's own disposer", () => {
-    const host = fakeHost({ connection: { requestRejection: () => undefined } });
+    const host = fakeHost();
     const dispose = registerOpenRoute(host.ctx, new OpenRegistry());
     dispose();
     expect(host.removed).toEqual([OPEN_ROUTE_PATH]);
@@ -703,13 +713,8 @@ describe("open route registration", () => {
 });
 
 describe("open route handler", () => {
-  function routed(options: { connection?: unknown; omitConnection?: boolean; registry?: OpenRegistry } = {}) {
-    const host = fakeHost({
-      connection:
-        options.omitConnection === true
-          ? undefined
-          : (options.connection ?? { requestRejection: () => undefined }),
-    });
+  function routed(options: { registry?: OpenRegistry } = {}) {
+    const host = fakeHost();
     const registry = options.registry ?? new OpenRegistry();
     registerOpenRoute(host.ctx, registry);
     return { host, registry, handler: routeHandler(host) };
@@ -728,21 +733,18 @@ describe("open route handler", () => {
     expect(JSON.parse(res.body ?? "")).toEqual({ ok: true, value: { request } });
   });
 
-  test("refuses a request the host's connection policy rejects", async () => {
-    const { handler } = routed({ connection: { requestRejection: () => 403 } });
+  test("serves the route without ever reading the connection service", async () => {
+    // DSH 0.3.0's webserver admits a route before its handler runs (`auth`
+    // defaults to 'required') and deleted `connection.requestRejection()`. The
+    // host therefore owns admission: a host with no connection service still
+    // gets an answer here, and the plugin must not consult one (the old fence
+    // threw TypeError on 0.3.0 and took all five routes down).
+    const { host, registry, handler } = routed();
+    registry.enqueue("s1", { kind: "structure", mode: "open", source: "pdb", id: "1CBS", title: "PDB 1CBS" });
     const res = fakeResponse();
     await handler(fakeRequest(`${OPEN_ROUTE_PATH}?sessionId=s1`), res);
-    expect(res.status).toBe(403);
-    expect(JSON.parse(res.body ?? "")).toEqual({ ok: false, error: { code: "forbidden", message: "forbidden" } });
-  });
-
-  test("refuses everything when the host cannot answer the policy question", async () => {
-    // No connection service at all: an unfenced route would be reachable by any
-    // page that can reach the port, so the safe answer is 403.
-    const { handler } = routed({ omitConnection: true });
-    const res = fakeResponse();
-    await handler(fakeRequest(`${OPEN_ROUTE_PATH}?sessionId=s1`), res);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+    expect(host.readServices).not.toContain("connection");
   });
 
   test("rejects a non-GET method", async () => {
@@ -817,7 +819,7 @@ describe("analysis tool registration", () => {
 
 describe("command route registration", () => {
   test("registers the poll and result routes as siblings of the open route", () => {
-    const host = fakeHost({ connection: { requestRejection: () => undefined } });
+    const host = fakeHost();
     registerCommandRoutes(host.ctx, new CommandRegistry());
     expect(host.routes.map((route) => route.path).sort()).toEqual(
       [COMMAND_ROUTE_PATH, RESULT_ROUTE_PATH].sort(),
@@ -840,7 +842,7 @@ describe("command route registration", () => {
   });
 
   test("returns a disposer that removes both routes", () => {
-    const host = fakeHost({ connection: { requestRejection: () => undefined } });
+    const host = fakeHost();
     const dispose = registerCommandRoutes(host.ctx, new CommandRegistry());
     dispose();
     expect(host.removed).toEqual([RESULT_ROUTE_PATH, COMMAND_ROUTE_PATH]);
@@ -849,7 +851,7 @@ describe("command route registration", () => {
 
 describe("command route round trip", () => {
   function routed() {
-    const host = fakeHost({ connection: { requestRejection: () => undefined } });
+    const host = fakeHost();
     const registry = new CommandRegistry();
     registerCommandRoutes(host.ctx, registry);
     return {
@@ -920,16 +922,24 @@ describe("command route round trip", () => {
     }
   });
 
-  test("fences both routes before reading the method or the body", async () => {
-    const host = fakeHost({ connection: { requestRejection: () => 403 } });
+  test("answers both routes without a connection service, method-first", async () => {
+    // No fence runs before the method check any more: the handler is only
+    // reached for an admitted request, so the first thing it reads is the verb.
+    const host = fakeHost();
     const registry = new CommandRegistry();
     registerCommandRoutes(host.ctx, registry);
-    for (const path of [COMMAND_ROUTE_PATH, RESULT_ROUTE_PATH]) {
-      const res = fakeResponse();
-      await routeHandler(host, path)(fakeRequest(path, "POST"), res);
-      expect(res.status).toBe(403);
-      expect(JSON.parse(res.body ?? "")).toEqual({ ok: false, error: { code: "forbidden", message: "forbidden" } });
-    }
+
+    // The poll is GET-only, so a POST is refused on the verb.
+    const wrongPoll = fakeResponse();
+    await routeHandler(host, COMMAND_ROUTE_PATH)(fakeRequest(COMMAND_ROUTE_PATH, "POST"), wrongPoll);
+    expect(wrongPoll.status).toBe(405);
+
+    // The result route takes the verb but not an empty body.
+    const emptyResult = fakeResponse();
+    await routeHandler(host, RESULT_ROUTE_PATH)(fakeRequest(RESULT_ROUTE_PATH, "POST"), emptyResult);
+    expect(emptyResult.status).toBe(400);
+
+    expect(host.readServices).not.toContain("connection");
   });
 
   test("rejects the wrong method and a deeper path", async () => {
@@ -976,7 +986,6 @@ describe("apply", () => {
     const host = fakeHost({
       providerLate: true,
       inject: "manual",
-      connection: { requestRejection: () => undefined },
     });
     apply(host.ctx);
 
@@ -1008,7 +1017,7 @@ describe("apply", () => {
   });
 
   test("registers immediately when the services are already up", () => {
-    const host = fakeHost({ providerLate: true, connection: { requestRejection: () => undefined } });
+    const host = fakeHost({ providerLate: true });
     apply(host.ctx);
 
     expect(host.tools).toHaveLength(4);
@@ -1034,7 +1043,7 @@ describe("apply", () => {
   });
 
   test("registers the tool and the route inside one effect and disposes both", () => {
-    const host = fakeHost({ providerLate: true, connection: { requestRejection: () => undefined } });
+    const host = fakeHost({ providerLate: true });
     apply(host.ctx);
 
     expect(host.effects).toHaveLength(1);
@@ -1070,7 +1079,7 @@ describe("apply", () => {
   });
 
   test("releases every parked poll on unload", async () => {
-    const host = fakeHost({ providerLate: true, connection: { requestRejection: () => undefined } });
+    const host = fakeHost({ providerLate: true });
     apply(host.ctx);
     const handler = routeHandler(host);
     const res = fakeResponse();

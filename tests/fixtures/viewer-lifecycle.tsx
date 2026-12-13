@@ -4,6 +4,12 @@ import { createElement, useEffect } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { StudioLike, StudioObjectSummary } from "../../src/client/load";
 
+// React 19 reads the act environment from the global object (React 18's test
+// renderer set it for you). Without it every `act()` logs "The current testing
+// environment is not configured to support act(...)" to stderr, which
+// `tests/viewer.test.ts` treats as a failure.
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 let theme = "dark";
 const objects: StudioObjectSummary[] = [];
 let downloads = 0;

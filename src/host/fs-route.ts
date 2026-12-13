@@ -28,10 +28,6 @@ export const FILE_ROUTE_PATH = "/bioviewer/file";
 /** Upper bound on a single file read (256 MiB covers large cryo-EM maps and MD trajectories). */
 export const MAX_FILE_BYTES = 256 * 1024 * 1024;
 
-interface ConnectionFace {
-  requestRejection(request: { headers: Record<string, string | string[] | undefined> }): 401 | 403 | undefined;
-}
-
 interface SessionLookupFace {
   get?(sessionId: string): { header?: { cwd?: string } } | undefined;
 }
@@ -50,16 +46,6 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
     "cache-control": "no-store",
   });
   res.end(JSON.stringify(body));
-}
-
-function admit(ctx: Context, req: IncomingMessage, res: ServerResponse): boolean {
-  const connection = ctx.get("connection") as ConnectionFace | undefined;
-  const rejection = connection === undefined ? 403 : connection.requestRejection(req);
-  if (rejection !== undefined) {
-    writeJson(res, 403, errorBody("forbidden", "forbidden"));
-    return false;
-  }
-  return true;
 }
 
 function isExactPath(url: URL, path: string): boolean {
@@ -107,7 +93,6 @@ export function registerFsRoutes(ctx: Context): () => void {
     kind: "prefix",
     path: LS_ROUTE_PATH,
     handler: async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-      if (!admit(ctx, req, res)) return;
       if (req.method !== "GET") {
         writeJson(res, 405, errorBody("method-error", "method not allowed"));
         return;
@@ -162,7 +147,6 @@ export function registerFsRoutes(ctx: Context): () => void {
     kind: "prefix",
     path: FILE_ROUTE_PATH,
     handler: async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-      if (!admit(ctx, req, res)) return;
       if (req.method !== "GET") {
         writeJson(res, 405, errorBody("method-error", "method not allowed"));
         return;
