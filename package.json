@@ -74,7 +74,7 @@
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.2.0",
     "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
-    "dsh-better-sidebar": ">=0.34.0 <0.35.0",
+    "dsh-better-sidebar": ">=0.34.0 <0.36.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -102,7 +102,7 @@
     "@types/react": "~19.3.4",
     "@types/react-dom": "~19.3.0",
     "@types/react-test-renderer": "19.3.1",
-    "dsh-better-sidebar": "^0.34.1",
+    "dsh-better-sidebar": "^0.35.1",
     "husky": "^9.1.7",
     "lint-staged": "^17.7.0",
     "molstar": "^5.14.0",

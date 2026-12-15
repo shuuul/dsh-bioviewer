@@ -70,7 +70,7 @@ Usage below.
 
 Needs **DSH 0.3.0-rc.1** or newer (verified on 0.3.0-rc.2; `cordis` 4.2.0,
 Node.js 24.22.3+, React 19.3 in the client) and **dsh-better-sidebar 0.34.0** or
-newer (the plugin declares `>=0.34.0 <0.35.0`, verified on 0.34.1).
+newer (the plugin declares `>=0.34.0 <0.36.0`, verified on 0.35.1).
 
 ```sh
 dsh plugin --profile web add dsh-bioviewer

@@ -459,16 +459,18 @@ use bundle, which touches nothing here. A pre-release comparator set of the same
 requirements are `@deepseek-ai/cordis` `^4.2.0` (0.3.0's own cordis) and
 `engines.node` `>=24.22.3` (the host's own floor: `^24.22.3 || >=26.13.1`).
 
-The optional `dsh-better-sidebar` peer spans `>=0.34.0 <0.35.0`, tested against
-**0.34.1** — the first release whose own `engines.dsh`
-(`>=0.3.0-rc.1 <0.4.0`) admits this host (0.34.0 already did; 0.34.1 only bumps
-`SIDEBAR_SERVICE_VERSION`). 0.35.x is **outside** the range even though its
-`client/service` surface is byte-identical to 0.34.1 apart from that constant:
-widening the range is a deliberate release that must re-run
-`tests/registration.test.ts`/`tests/contract.test.ts` against the installed copy
-and pass one live host check. **0.33.0 is refused on 0.3.0**: its row never
-reaches `active`, `ctx.betterSidebar` never exists, and the plugin silently
-degrades to "viewers not registered" even when its own version check passes.
+The optional `dsh-better-sidebar` peer spans `>=0.34.0 <0.36.0`, tested against
+**0.35.1**. 0.35.1's `client/service` surface is byte-identical to 0.34.0's
+apart from `SIDEBAR_SERVICE_VERSION`, which is why one range covers both; the
+range was widened only after the whole suite ran against the installed 0.35.1
+(including the verbatim `matchFileViewer` extraction and the
+`FileViewerDescriptor`/`TabDescriptor` field checks) **and** a throwaway host
+showed the client half applying under it — see "Verifying on a real host". A
+future major/minor that changes the service surface still needs its own diff
+plus test run before the upper bound moves; do not widen on "it probably
+works". **0.33.0 is refused on 0.3.0**: its row never reaches `active`,
+`ctx.betterSidebar` never exists, and the plugin silently degrades to
+"viewers not registered" even when its own version check passes.
 
 The 0.2.2 → 0.3.0 hop and the 0.30.1 → 0.34.0 sidebar hops surfaced two
 resolution traps, one stricter host registration, one **deleted host API**, one
@@ -568,7 +570,7 @@ same CLI through the app binary with
 ```sh
 export DSH_HOME=/tmp/dsh-verify && mkdir -p "$DSH_HOME"
 dsh plugin --profile web add "link:$PWD"        # auto-appends from dsh.bundle.patch
-dsh plugin --profile web add dsh-better-sidebar@0.34.1
+dsh plugin --profile web add dsh-better-sidebar@0.35.1
 dsh --profile web --dump-config | grep -A2 dsh-bioviewer   # row composed?
 dsh --profile web --no-open --port 59391        # background job; read the token URL
 ```
@@ -592,6 +594,27 @@ Then, with the token exchanged for a cookie:
 Kill the job afterwards, delete the temp home, and confirm the user's own GUI is
 untouched. Booting a *replacement* server for the user's GUI is never the goal —
 this one exists only to exercise the host half and is torn down immediately.
+
+**The client half can be checked on that throwaway host too, without a click.**
+The host routes above only prove the host half; a silently unregistered client
+(the failure mode contract 7 and the peer range guard against) still answers
+them. Point a headless Chrome at the token URL with CDP attached, then watch
+`Network.requestWillBeSent`:
+
+```sh
+chrome --headless=new --remote-debugging-port=9333 --user-data-dir=/tmp/chrome-cdp about:blank &
+# then, over CDP: Network.enable → Page.navigate <token URL> → wait ~35 s
+```
+
+Our client half only reaches `active` if `ctx.inject(['betterSidebar'], …)`
+resolved *and* `registerAll` found `getSnapshot`/`subscribeState`, so the
+appearance of `GET /bioviewer/open?sessionId=…` **and**
+`GET /bioviewer/command?sessionId=…` in that request stream — with no
+`Runtime.exceptionThrown` and no `Log.entryAdded` error — is proof that the
+bundle materialized, the sidebar service was live, and both poll loops started.
+That is the check that gated widening the sidebar peer to `<0.36.0`; a full
+file-click-to-render pass is still a manual check when the render path itself is
+touched.
 
 ## Conventions
 
