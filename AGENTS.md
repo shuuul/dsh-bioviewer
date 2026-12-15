@@ -447,18 +447,28 @@ These were read out of the installed `dsh-better-sidebar` and
 
 ## DSH version coupling
 
-The repo targets **DSH 0.3.0-rc.1**, the runtime inside the desktop app:
-`@deepseek-ai/*` devDependencies are `^0.3.0-rc.1`, `engines.dsh` is
-`^0.3.0-rc.1` (when it is present it decides **alone** — DSH then ignores every
-`@deepseek-ai/*` peer range), the `@deepseek-ai/dsh-tools` **peer** floor is
-`^0.3.0-rc.1`, the `@deepseek-ai/cordis` peer is `^4.2.0` (0.3.0's own cordis),
-and `engines.node` is `>=24.22.3` (the host's own floor:
-`^24.22.3 || >=26.13.1`). The optional `dsh-better-sidebar` peer spans
-`>=0.34.0 <0.35.0`, tested against **0.34.0** — the first release whose own
-`engines.dsh` (`>=0.3.0-rc.1 <0.4.0`) admits this host. **0.33.0 is refused on
-0.3.0**: its row never reaches `active`, `ctx.betterSidebar` never exists, and
-the plugin silently degrades to "viewers not registered" even when its own
-version check passes.
+The repo is built and tested against **DSH 0.3.0-rc.2**, the runtime inside the
+desktop app: `@deepseek-ai/*` devDependencies are `^0.3.0-rc.2`. The declared
+**floor stays `0.3.0-rc.1`** on purpose: `engines.dsh` is `^0.3.0-rc.1` (when it
+is present it decides **alone** — DSH then ignores every `@deepseek-ai/*` peer
+range), the `@deepseek-ai/dsh-tools` **peer** floor is `^0.3.0-rc.1`, and the
+only break the rc.1 → rc.2 guide lists (`v0.3.0-rc.1/`) is the retired Computer
+use bundle, which touches nothing here. A pre-release comparator set of the same
+`[major,minor,patch]` tuple admits later prereleases, so `^0.3.0-rc.1` accepts
+`0.3.0-rc.2` and `0.3.0` while still refusing `0.4.0`. The other declared
+requirements are `@deepseek-ai/cordis` `^4.2.0` (0.3.0's own cordis) and
+`engines.node` `>=24.22.3` (the host's own floor: `^24.22.3 || >=26.13.1`).
+
+The optional `dsh-better-sidebar` peer spans `>=0.34.0 <0.35.0`, tested against
+**0.34.1** — the first release whose own `engines.dsh`
+(`>=0.3.0-rc.1 <0.4.0`) admits this host (0.34.0 already did; 0.34.1 only bumps
+`SIDEBAR_SERVICE_VERSION`). 0.35.x is **outside** the range even though its
+`client/service` surface is byte-identical to 0.34.1 apart from that constant:
+widening the range is a deliberate release that must re-run
+`tests/registration.test.ts`/`tests/contract.test.ts` against the installed copy
+and pass one live host check. **0.33.0 is refused on 0.3.0**: its row never
+reaches `active`, `ctx.betterSidebar` never exists, and the plugin silently
+degrades to "viewers not registered" even when its own version check passes.
 
 The 0.2.2 → 0.3.0 hop and the 0.30.1 → 0.34.0 sidebar hops surfaced two
 resolution traps, one stricter host registration, one **deleted host API**, one
@@ -547,8 +557,9 @@ React runtime swap and two registry facts worth pinning:
 
 ## Verifying on a real host
 
-The host must be **0.3.0-rc.1 or newer** (`dsh --version`). Unit tests with a fake
-ctx cannot see ordering, activation or HTTP behaviour.
+The verified host is **0.3.0-rc.2** (`dsh --version`); the manifest floor is
+still `0.3.0-rc.1`, whose only rc.2 delta is unrelated (see above). Unit tests
+with a fake ctx cannot see ordering, activation or HTTP behaviour.
 The cheap end-to-end check uses a **throwaway** `DSH_HOME` so the user's
 `~/.dsh` is never touched. Inside the desktop app `dsh` is not on `PATH`: run the
 same CLI through the app binary with
@@ -557,7 +568,7 @@ same CLI through the app binary with
 ```sh
 export DSH_HOME=/tmp/dsh-verify && mkdir -p "$DSH_HOME"
 dsh plugin --profile web add "link:$PWD"        # auto-appends from dsh.bundle.patch
-dsh plugin --profile web add dsh-better-sidebar@0.34.0
+dsh plugin --profile web add dsh-better-sidebar@0.34.1
 dsh --profile web --dump-config | grep -A2 dsh-bioviewer   # row composed?
 dsh --profile web --no-open --port 59391        # background job; read the token URL
 ```
