@@ -1,6 +1,6 @@
 {
   "name": "dsh-bioviewer",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "View biomolecular structures, cryo-EM and crystallographic density maps, small molecules and MD trajectories from the filesystem inside DeepSeek Harness.",
   "type": "module",
   "packageManager": "bun@1.5.0",
