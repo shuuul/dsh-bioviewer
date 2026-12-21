@@ -17,6 +17,11 @@ The viewer stack is Mol\* via `@molstudio/react`, the same stack as the
 `@molstudio/core`'s controller API is the only surface this plugin uses to drive
 Mol\*.
 
+The project license is the **MIT + NO CLAUDE License (MITNC-1.0)**, not plain
+MIT: see [LICENSE](LICENSE). `package.json` uses `SEE LICENSE IN LICENSE`; both
+READMEs carry the MITNC section and badge. Keep those references in sync when
+editing the license.
+
 ## Commands
 
 | Command | What it does |

@@ -2,6 +2,8 @@
 
 **English** · [中文](README.md)
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 Biomolecules, cryo-EM density maps, crystallographic electron density, small
 molecules, marker models and MD trajectories, rendered in the
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) sidebar. The
@@ -219,4 +221,10 @@ bun run verify:fast
 
 ## License
 
-MIT
+[**MIT + NO CLAUDE License (MITNC-1.0)**](LICENSE) (SPDX: `LicenseRef-MITNC-1.0`).
+
+The license is based on MIT and excludes Anthropic PBC and its affiliates
+(including Claude, Claude Code and related systems) under Section 2. The full
+terms and definitions of an Excluded Party are in [LICENSE](LICENSE) (text from
+[OpenAgents' MITNC-1.0](https://github.com/OpenAgentsInc/openagents/blob/main/LICENSE));
+redistributions and derivative works must retain that exclusion.

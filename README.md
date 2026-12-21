@@ -2,6 +2,8 @@
 
 [English](README_EN.md) · **中文**
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 侧边栏里查看生物大分子、冷冻电镜密度图、晶体学电子密度图、小分子、标记模型与 MD 轨迹。插件向 [`dsh-better-sidebar`](https://github.com/omdsh-dev/DSH-better-sidebar) 注册预览器，用 [Mol\*](https://molstar.org)（[`@molstudio/react`](https://www.npmjs.com/package/@molstudio/react)）渲染，与 [BioViewer VS Code 扩展](https://github.com/shuuul/bioviewer) 同一套 viewer。
 
 ![冷冻电镜密度图与拟合模型](docs/screenshots/em-map.jpeg)
@@ -115,4 +117,6 @@ bun run verify:fast
 
 ## 许可证
 
-MIT
+[**MIT + NO CLAUDE License (MITNC-1.0)**](LICENSE)（SPDX：`LicenseRef-MITNC-1.0`）。
+
+许可证基于 MIT，并在第 2 节排除 Anthropic PBC 及其关联方（包括 Claude、Claude Code 等系统）。完整条款与例外定义见 [LICENSE](LICENSE)（文本取自 [OpenAgents 的 MITNC-1.0](https://github.com/OpenAgentsInc/openagents/blob/main/LICENSE)）；再分发或衍生作品必须保留该排除条款。
