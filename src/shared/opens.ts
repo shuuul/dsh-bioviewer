@@ -9,9 +9,10 @@
  *
  * - a **file** — any path the format table recognises, including `.gz`;
  * - a **structure** — a database entry, addressed as `pdb:1cbs`,
- *   `alphafold:P00533` or `emdb:EMD-1234`. The sidebar has no local bytes for
- *   these, so the client hands the id to MolStudio's own database loaders
- *   (`loadPdb` / `loadAlphaFoldDb` / `loadEmdb`) instead of the byte path.
+ *   `alphafold:P00533`, `emdb:EMD-1234` or `xray:1cbs`. The sidebar has no
+ *   local bytes for these, so the client hands the id to MolStudio's own
+ *   database loaders (`loadPdb` / `loadAlphaFoldDb` / `loadEmdb`, and
+ *   `loadXrayDensity` for X-ray electron density) instead of the byte path.
  *
  * `mode: "open"` always makes a new tab. `mode: "add"` stacks into the live
  * BioViewer for that session (overlay a map on a structure, draw markers over
@@ -23,7 +24,7 @@
 import { BIO_EXTENSIONS, detectBioFile } from "./formats";
 
 /** Which database a structure id refers to. */
-export type StructureSource = "pdb" | "alphafold" | "emdb";
+export type StructureSource = "pdb" | "alphafold" | "emdb" | "xray";
 
 /** Open a new tab, or stack into the live BioViewer. */
 export type OpenMode = "open" | "add";
@@ -64,6 +65,8 @@ const SOURCE_PREFIXES: readonly (readonly [string, StructureSource])[] = [
   ["alphafold", "alphafold"],
   ["af", "alphafold"],
   ["emdb", "emdb"],
+  ["xray", "xray"],
+  ["xray-density", "xray"],
 ];
 
 const PDB_ID = /^[0-9][A-Za-z0-9]{3}$/;
@@ -99,6 +102,13 @@ function normalizeStructureId(source: StructureSource, raw: string): { id: strin
       const match = EMDB_ID.exec(value);
       if (match === null) return { reason: `"${value}" is not an EMDB id (for example EMD-1234)` };
       return { id: `EMD-${match[1]}` };
+    }
+    case "xray": {
+      const id = value.toUpperCase();
+      if (!PDB_ID.test(id)) {
+        return { reason: `"${value}" is not a 4-character PDB id for X-ray density (for example 1cbs)` };
+      }
+      return { id };
     }
   }
 }
@@ -143,6 +153,8 @@ export function structureTitle(source: StructureSource, id: string): string {
       return `AlphaFold ${id}`;
     case "emdb":
       return `EMDB ${id}`;
+    case "xray":
+      return `X-ray Density ${id}`;
   }
 }
 
@@ -167,7 +179,10 @@ export function isOpenRequest(value: unknown): value is OpenRequest {
   if (candidate["kind"] === "structure") {
     return (
       typeof candidate["id"] === "string" &&
-      (candidate["source"] === "pdb" || candidate["source"] === "alphafold" || candidate["source"] === "emdb")
+      (candidate["source"] === "pdb" ||
+        candidate["source"] === "alphafold" ||
+        candidate["source"] === "emdb" ||
+        candidate["source"] === "xray")
     );
   }
   return false;

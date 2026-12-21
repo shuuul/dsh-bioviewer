@@ -62,6 +62,7 @@ class FakeStudio implements StudioLike {
   loadPdb?: (id: string) => Promise<void>;
   loadAlphaFoldDb?: (id: string) => Promise<void>;
   loadEmdb?: (id: string) => Promise<void>;
+  loadXrayDensity?: (pdbId: string, options?: { includeStructure?: boolean }) => Promise<unknown>;
   loadMarkers?: (set: MarkerSet) => Promise<void>;
   /** Mints ids for the objects the loaders "create", like Mol*'s state refs. */
   private created = 0;
@@ -76,7 +77,7 @@ class FakeStudio implements StudioLike {
   ) {
     this.failure = options.failure;
     this.library = [...(options.library ?? [])];
-    const sources = options.sources ?? ["pdb", "alphafold", "emdb"];
+    const sources = options.sources ?? ["pdb", "alphafold", "emdb", "xray"];
     const record = (source: StructureSource) => async (id: string): Promise<void> => {
       this.events.push(`${source}:${id}`);
       this.database.push({ source, id });
@@ -87,6 +88,20 @@ class FakeStudio implements StudioLike {
     if (sources.includes("pdb")) this.loadPdb = record("pdb");
     if (sources.includes("alphafold")) this.loadAlphaFoldDb = record("alphafold");
     if (sources.includes("emdb")) this.loadEmdb = record("emdb");
+    if (sources.includes("xray")) {
+      this.loadXrayDensity = async (
+        pdbId: string,
+        options: { includeStructure?: boolean } = {},
+      ): Promise<unknown> => {
+        this.events.push(`xray:${pdbId}`);
+        this.database.push({ source: "xray", id: pdbId });
+        const upper = pdbId.trim().toUpperCase();
+        if (options.includeStructure === true) this.create(upper, "structure");
+        for (const tag of ["2Fo-Fc", "Fo-Fc"]) this.create(`${upper} ${tag}`, "volume");
+        if (this.failure !== undefined) throw this.failure;
+        return [];
+      };
+    }
     if (options.markers ?? true) {
       this.loadMarkers = async (set: MarkerSet): Promise<void> => {
         this.events.push(`markers:${set.label}`);
@@ -132,7 +147,16 @@ class FakeStudio implements StudioLike {
   async loadVolume(options: { data: string | Uint8Array; label: string; format: string }): Promise<void> {
     this.events.push(`loadVolume:${options.label}`);
     this.calls.push({ method: "loadVolume", ...options });
-    this.create(options.label, "volume");
+    if (options.format === "mtz" || options.format === "sfcif") {
+      // Mirror MolStudio 0.4's crystallography loaders: each file becomes one
+      // volume per reflection channel under a derived label.
+      const base = options.format === "mtz"
+        ? options.label.replace(/\.mtz$/i, "") || "MTZ"
+        : options.label.replace(/\.(sf\.?cif|sfcif|cif|ent)$/i, "") || "SF-CIF";
+      for (const tag of ["2Fo-Fc", "Fo-Fc"]) this.create(`${base} (${tag})`, "volume");
+    } else {
+      this.create(options.label, "volume");
+    }
     if (this.failure !== undefined) throw this.failure;
   }
 }
@@ -198,6 +222,8 @@ function databaseLabel(source: StructureSource, id: string): string {
       const digits = /^(?:EMD-)?(\d+)$/i.exec(id.trim());
       return digits === null ? id.trim().toUpperCase() : `EMD-${digits[1]}`;
     }
+    case "xray":
+      return id.trim().toUpperCase();
   }
 }
 
@@ -329,7 +355,7 @@ describe("loadIntoStudio routing", () => {
 });
 
 describe("loadIntoStudio database structures", () => {
-  const SOURCES: readonly StructureSource[] = ["pdb", "alphafold", "emdb"];
+  const SOURCES: readonly StructureSource[] = ["pdb", "alphafold", "emdb", "xray"];
 
   test("replaces the actual AlphaFold entry, preserving another accession and kind", async () => {
     const studio = new FakeStudio({ library: [
@@ -393,7 +419,13 @@ describe("loadIntoStudio database structures", () => {
   test("routes each source to its own loader and nothing else", async () => {
     for (const source of SOURCES) {
       const studio = new FakeStudio();
-      const id = source === "pdb" ? "1CBS" : source === "alphafold" ? "P00533" : "EMD-1234";
+      const id = source === "pdb"
+        ? "1CBS"
+        : source === "alphafold"
+          ? "P00533"
+          : source === "emdb"
+            ? "EMD-1234"
+            : "1CBS";
 
       await loadIntoStudio(studio, structurePayload(source, id));
 
@@ -418,6 +450,7 @@ describe("loadIntoStudio database structures", () => {
     await expect(loadIntoStudio(studio, structurePayload("pdb", "1CBS"))).rejects.toThrow(/loadPdb/);
     await expect(loadIntoStudio(studio, structurePayload("alphafold", "P00533"))).rejects.toThrow(/loadAlphaFoldDb/);
     await expect(loadIntoStudio(studio, structurePayload("emdb", "EMD-1234"))).rejects.toThrow(/loadEmdb/);
+    await expect(loadIntoStudio(studio, structurePayload("xray", "1CBS"))).rejects.toThrow(/loadXrayDensity/);
     expect(studio.database).toHaveLength(0);
     expect(studio.calls).toHaveLength(0);
   });
@@ -498,6 +531,103 @@ describe("loadIntoStudio database structures", () => {
     await loadIntoStudio(minimal, structurePayload("pdb", "1CBS"));
 
     expect(loaded).toEqual(["1CBS"]);
+  });
+
+  test("X-ray density loads the model plus both maps and replaces all three on reload", async () => {
+    const studio = new FakeStudio({
+      library: [
+        { id: "old-map", label: "1CBS 2Fo-Fc", kind: "volume" },
+        { id: "old-diff", label: "1CBS Fo-Fc", kind: "volume" },
+        { id: "old-model", label: "1CBS", kind: "structure" },
+        { id: "other", label: "2XYZ", kind: "structure" },
+      ],
+    });
+
+    await loadIntoStudio(studio, structurePayload("xray", "1CBS"));
+
+    expect(studio.events).toEqual([
+      "remove:old-map",
+      "remove:old-diff",
+      "remove:old-model",
+      "xray:1CBS",
+    ]);
+    expect(labelsOf(studio)).toEqual(["2XYZ", "1CBS", "1CBS 2Fo-Fc", "1CBS Fo-Fc"]);
+    expect(studio.database).toEqual([{ source: "xray", id: "1CBS" }]);
+  });
+
+  test("X-ray density never removes an unrelated kind carrying the same label", async () => {
+    const studio = new FakeStudio({
+      library: [
+        { id: "markers", label: "1CBS", kind: "markers" },
+        { id: "struct", label: "1CBS", kind: "structure" },
+      ],
+    });
+
+    await loadIntoStudio(studio, structurePayload("xray", "1CBS"));
+
+    expect(studio.events).toEqual(["remove:struct", "xray:1CBS"]);
+    expect(studio.library.some((object) => object.id === "markers")).toBe(true);
+  });
+});
+
+describe("loadIntoStudio crystallography files", () => {
+  test("sends MTZ bytes untouched through loadVolume as mtz", async () => {
+    const studio = new FakeStudio();
+    const bytes = new Uint8Array([0x01, 0x02, 0x03, 0xff]);
+
+    await loadIntoStudio(studio, bytesPayload("reflections.mtz", bytes, "reflections.mtz"));
+
+    expect(studio.calls).toHaveLength(1);
+    const call = studio.calls[0]!;
+    expect(call.method).toBe("loadVolume");
+    expect(call.format).toBe("mtz");
+    expect(call.label).toBe("reflections.mtz");
+    expect(call.data).toBe(bytes);
+    expect(labelsOf(studio)).toEqual(["reflections (2Fo-Fc)", "reflections (Fo-Fc)"]);
+  });
+
+  test("replaces the derived channel labels on MTZ reload instead of stacking them", async () => {
+    const studio = new FakeStudio({
+      library: [
+        { id: "old-2fo", label: "reflections (2Fo-Fc)", kind: "volume" },
+        { id: "old-fo", label: "reflections (Fo-Fc)", kind: "volume" },
+        { id: "old-title", label: "reflections.mtz", kind: "volume" },
+      ],
+    });
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    await loadIntoStudio(studio, bytesPayload("reflections.mtz", bytes, "reflections.mtz"));
+    await loadIntoStudio(studio, bytesPayload("reflections.mtz", bytes, "reflections.mtz"));
+
+    expect(studio.events).toEqual([
+      "remove:old-2fo",
+      "remove:old-fo",
+      "loadVolume:reflections.mtz",
+      "remove:ref-created-1",
+      "remove:ref-created-2",
+      "loadVolume:reflections.mtz",
+    ]);
+    expect(labelsOf(studio)).toEqual(["reflections.mtz", "reflections (2Fo-Fc)", "reflections (Fo-Fc)"]);
+  });
+
+  test("routes .sf.cif and .sf through loadVolume as sfcif with core's label stripping", async () => {
+    const studio = new FakeStudio();
+    const text = encoder.encode("data_1abc\n_refln.index_h 1\n");
+
+    await loadIntoStudio(studio, bytesPayload("reflections.sf.cif", text, "reflections.sf.cif"));
+    await loadIntoStudio(studio, bytesPayload("diffraction.sf", text, "diffraction.sf"));
+
+    expect(studio.calls.map((call) => [call.method, call.format, call.label, call.data])).toEqual([
+      ["loadVolume", "sfcif", "reflections.sf.cif", text],
+      ["loadVolume", "sfcif", "diffraction.sf", text],
+    ]);
+    // Core strips the `.sf.cif` suffix, not a bare `.sf` (same regex as 0.4).
+    expect(labelsOf(studio)).toEqual([
+      "reflections (2Fo-Fc)",
+      "reflections (Fo-Fc)",
+      "diffraction.sf (2Fo-Fc)",
+      "diffraction.sf (Fo-Fc)",
+    ]);
   });
 });
 

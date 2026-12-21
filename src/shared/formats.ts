@@ -12,7 +12,11 @@
  *   pdbqt, pqr, gro, xyz, lammps_data, lammps_traj_data, mol, sdf, mol2) —
  *   these are what `MolStudio.loadStructure({ format })` accepts;
  * - volumes: `VolumeFormat` from `@molstudio/core` (ccp4, dsn6, cube, dx,
- *   dscif) — what `MolStudio.loadVolume({ format })` accepts;
+ *   dscif, plus `mtz` and `sfcif` added in 0.4) — what
+ *   `MolStudio.loadVolume({ format })` accepts. Both names also exist in Mol*
+ *   5.14's volume registry, but for these two MolStudio intercepts the call,
+ *   runs its embedded crystallography wasm engine to synthesize 2Fo-Fc /
+ *   Fo-Fc maps, and commits those volumes under their own labels;
  * - markers: `""` on purpose, `.cmm` is rendered by our own overlay code and
  *   never reaches MolStudio.
  *
@@ -86,6 +90,22 @@ export const BIO_FORMATS: readonly BioFormat[] = Object.freeze<BioFormat[]>([
     molstarFormat: "ccp4",
     exts: ["mrc", "map", "ccp4"],
     label: "CCP4/MRC density map",
+  },
+  {
+    id: "mtz",
+    kind: "volume",
+    molstarFormat: "mtz",
+    exts: ["mtz"],
+    label: "MTZ structure factors",
+  },
+  {
+    id: "sfcif",
+    kind: "volume",
+    // `labels.sf` is a common name for structure-factor CIF, and `.sf.cif` is
+    // caught by detectBioFile before the generic `.cif` mmCIF route.
+    molstarFormat: "sfcif",
+    exts: ["sfcif", "sf"],
+    label: "Structure-factor CIF",
   },
   {
     id: "sdf",
@@ -174,8 +194,8 @@ export const BIO_FORMATS: readonly BioFormat[] = Object.freeze<BioFormat[]>([
 ]);
 
 /**
- * Flat, sorted, de-duplicated list of the 17 plain extensions the plugin
- * renders: `["bcif", "ccp4", "cif", "cmm", "ent", ...]`.
+ * Flat, sorted, de-duplicated list of every plain extension the plugin renders:
+ * `["bcif", "ccp4", "cif", "cmm", "ent", ...]`.
  *
  * This is the extension surface of the plugin (what the viewer descriptors
  * claim and what the tests enumerate) — it is NOT the routing table for
@@ -226,6 +246,14 @@ export function detectBioFile(pathOrName: string): DetectedBioFile | undefined {
   if (base === "") return undefined;
   const gzip = base.toLowerCase().endsWith(".gz");
   const name = gzip ? base.slice(0, -".gz".length) : base;
+  // Structure-factor CIF is conventionally `*.sf.cif`; MolStudio's
+  // `loadStructureFactors` recognizes that suffix too. It ends in `.cif`, so
+  // it has to be recognized before the generic mmCIF lookup or the file would
+  // be parsed as a structure and fail in Mol* instead of synthesizing maps.
+  if (name.toLowerCase().endsWith(".sf.cif")) {
+    const sfcif = FORMAT_BY_EXT.get("sfcif");
+    if (sfcif !== undefined) return { format: sfcif, gzip, baseName: name };
+  }
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return undefined;
   const format = FORMAT_BY_EXT.get(name.slice(dot + 1).toLowerCase());

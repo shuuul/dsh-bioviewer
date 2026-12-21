@@ -5,7 +5,7 @@
  * `@molstudio/core` resolves every wasm module and every compute worker from
  * `import.meta.url` (`dist/compute/wasm-core.js`: `new URL("../assets/molstudio-wasm-engine.wasm", import.meta.url)`;
  * `dist/compute/worker-engine.js`: `new Worker(new URL("./worker.js", import.meta.url), { type: "module" })`,
- * and the same pattern for the metrics/trajectory/vesper engines). This repo
+ * and the same pattern for the metrics/trajectory/flashvesper/crystallography engines). This repo
  * passes every asset explicitly (`src/client/engines.ts`), so those defaults are
  * dead code — but a browser bundle cannot just leave the expression alone:
  *

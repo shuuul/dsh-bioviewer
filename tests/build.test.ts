@@ -90,7 +90,7 @@ let build: BuildEvidence = { rebuilt: false, command: "", exitCode: -1, output: 
 beforeAll(() => {
   const srcNewest = newestMtime(join(root, "src"), (name) => /\.(ts|tsx|css)$/.test(name));
   const libNewest = [hostHalf, clientHalf].every((f) => existsSync(f))
-    ? Math.min(statSync(hostHalf).mtimeMs, statSync(clientHalf).mtimeMs)
+    ? Math.min(statSync(hostHalf).mtimeMs ?? 0, statSync(clientHalf).mtimeMs ?? 0)
     : 0;
 
   if (libNewest >= srcNewest && libNewest > 0) {
@@ -107,7 +107,7 @@ beforeAll(() => {
   build = {
     rebuilt: true,
     command: "bun run build",
-    exitCode: proc.exitCode,
+      exitCode: proc.exitCode ?? -1,
     output: `${proc.stdout.toString()}${proc.stderr.toString()}`.trim(),
   };
 }, 600_000);
@@ -489,7 +489,8 @@ describe("C3 client bundle purity", () => {
 
 describe("C4 embedded engine assets", () => {
   // The plugin owns no asset route (AGENTS.md, host contracts): every
-  // `@molstudio/core` wasm module — surface, metrics, trajectory, vesper — and
+  // `@molstudio/core` wasm module — surface, metrics, trajectory, FlashVESPER,
+  // crystallography — and
   // its worker have to travel inside `client.js`, or the engine silently
   // degrades to a slower or missing path with no error anywhere. `<Studio>` 0.3
   // exposes metrics/fit from its toolbar, so an embedded-but-missing engine is a

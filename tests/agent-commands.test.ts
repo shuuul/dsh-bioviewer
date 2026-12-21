@@ -25,6 +25,7 @@ import type {
   MapModelMetricsResult,
   PredictionMetricsResult,
   SuperpositionResult,
+  TrajectoryAnalysisResult,
 } from "@molstudio/core";
 import {
   executeCommand,
@@ -98,6 +99,12 @@ describe("parseCommand", () => {
     expect(
       parseCommand({ kind: "measure", id: "c", metric: "geometry", labels: ["1abc.pdb"] }),
     ).toMatchObject({ metric: "geometry" });
+    expect(
+      parseCommand({ kind: "measure", id: "c", metric: "trajectory", labels: ["traj"] }),
+    ).toMatchObject({ metric: "trajectory", labels: ["traj"] });
+    expect(
+      parseCommand({ kind: "measure", id: "c", metric: "trajectory", labels: ["traj", "extra"] }),
+    ).toBeUndefined();
   });
 
   test("rejects empty, duplicate and oversized label lists", () => {
@@ -396,6 +403,8 @@ describe("analysis tool definitions", () => {
     expect(measure.parameters.properties?.["labels"]?.type).toBe("array");
     expect(measure.parameters.properties?.["labels"]?.items?.type).toBe("string");
     expect(measure.description).toContain("qscore");
+    expect(measure.description).toContain("trajectory");
+    expect(measure.description).toContain("pairwise");
     expect(measure.description).toContain("bio_add");
     expect(measure.description).toContain("does not change the view");
   });
@@ -532,7 +541,7 @@ const MAP_RESULT = {
   perChainInclusion: [{ chain: "A", inclusion: 0.93 }],
   emringerScore: 0.5,
   emringerScannedResidues: 10,
-  vesper: null,
+  flashvesper: null,
   fsc: null,
   perResidueQ: new Float32Array([0.7]),
   perResidueSmoc: new Float32Array([0.6]),
@@ -654,6 +663,30 @@ const PREDICTION_RESULT = {
   reported: { ptm: 0.8, iptm: 0.7, rankingScore: 0.9, fractionDisordered: 0.02, hasClash: false },
 } as unknown as PredictionMetricsResult;
 
+/** 600 per-residue RMSF points, so the projection's 512-point cap is exercised. */
+const TRAJECTORY_RESIDUES = Array.from({ length: 600 }, (_unused, index) => ({
+  residueIndex: index,
+  chainId: index < 300 ? "A" : "B",
+  authSeqId: index + 1,
+  compId: "ALA",
+}));
+const TRAJECTORY_RMSF = Float32Array.from({ length: 600 }, (_unused, index) => index / 100);
+const TRAJECTORY_RESULT = {
+  objectId: "s1",
+  frameCount: 3,
+  atomCount: 600,
+  frameIndices: [0, 1, 2],
+  timesPs: new Float32Array([0, 10, 20]),
+  rmsd: new Float32Array([0, 1.5, 2.25]),
+  rg: new Float32Array([12.1, 12.4, 12.8]),
+  rmsf: TRAJECTORY_RMSF,
+  residues: TRAJECTORY_RESIDUES,
+  pairwiseRmsd: new Float32Array(9),
+  backend: "cpu",
+  adapterName: null,
+  elapsedMs: 4.2,
+} as unknown as TrajectoryAnalysisResult;
+
 /** A configurable studio double that records the calls it receives. */
 class FakeStudio implements CommandStudio {
   readonly objects: readonly StudioObjectSummary[];
@@ -710,6 +743,14 @@ class FakeStudio implements CommandStudio {
   async evaluatePredictionMetrics(structureId: string): Promise<PredictionMetricsResult> {
     this.record("evaluatePredictionMetrics", structureId);
     return PREDICTION_RESULT;
+  }
+
+  async analyzeTrajectory(
+    objectId: string,
+    options?: Record<string, unknown>,
+  ): Promise<TrajectoryAnalysisResult> {
+    this.record("analyzeTrajectory", objectId, options);
+    return TRAJECTORY_RESULT;
   }
 
   async superposeStructures(
@@ -842,6 +883,74 @@ describe("executeCommand: measure", () => {
     expect(values["plddt"]).toMatchObject({ mean: 88.4 });
     expect(values["reported"]).toMatchObject({ ptm: 0.8 });
     expect(JSON.stringify(result)).not.toContain("perResidue");
+  });
+
+  test("trajectory caps frames, samples the RMSF profile and keeps plain JSON arrays", async () => {
+    const studio = new FakeStudio([object("s1", "run.xtc", "structure")]);
+    const result = await executeCommand(studio, {
+      kind: "measure",
+      id: "c1",
+      metric: "trajectory",
+      labels: ["run.xtc"],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(studio.calls[0]).toEqual({
+      method: "analyzeTrajectory",
+      args: ["s1", { refFrame: 0, maxFrames: 200, pairwise: false }],
+    });
+    const values = result.payload["values"] as Record<string, unknown>;
+    expect(values["framesAnalyzed"]).toBe(3);
+    expect(values["traceAtomCount"]).toBe(600);
+    expect(values["timesPs"]).toEqual([0, 10, 20]);
+    expect(values["rmsd"]).toEqual([0, 1.5, 2.25]);
+    expect(Array.isArray(values["rg"])).toBe(true);
+    expect(values["pairwiseRmsd"]).not.toBeInstanceOf(Float32Array);
+    expect(values["pairwiseRmsd"]).toContain("omitted");
+    const rmsf = values["rmsf"] as {
+      count: number;
+      mean: number;
+      max: number;
+      stride: number;
+      sampled: boolean;
+      points: Array<Record<string, unknown>>;
+    };
+    expect(rmsf.count).toBe(600);
+    expect(rmsf.stride).toBe(2);
+    expect(rmsf.sampled).toBe(true);
+    expect(rmsf.points).toHaveLength(300);
+    expect(rmsf.points[0]).toEqual({
+      residueIndex: 0,
+      chainId: "A",
+      authSeqId: 1,
+      compId: "ALA",
+      rmsf: 0,
+    });
+    expect(rmsf.points[1]).toMatchObject({ residueIndex: 2, chainId: "A", authSeqId: 3 });
+    expect(Number(rmsf.points[1]?.["rmsf"])).toBeCloseTo(0.02, 5);
+    expect(rmsf.max).toBeCloseTo(5.99, 5);
+    expect(rmsf.mean).toBeCloseTo(2.995, 5);
+    expect(JSON.stringify(result)).not.toContain('"0":');
+  });
+
+  test("X-ray density titles resolve to the model and generated map labels", async () => {
+    const studio = new FakeStudio([
+      object("s1", "1CBS", "structure"),
+      object("v1", "1CBS 2Fo-Fc", "volume"),
+      object("v2", "1CBS Fo-Fc", "volume"),
+    ]);
+    const result = await executeCommand(studio, {
+      kind: "measure",
+      id: "c1",
+      metric: "qscore",
+      labels: ["X-ray Density 1CBS", "1CBS 2Fo-Fc"],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    const objects = result.payload["objects"] as Array<Record<string, unknown>>;
+    expect(objects[0]).toMatchObject({ role: "structure", label: "1CBS", id: "s1" });
+    expect(objects[1]).toMatchObject({ role: "volume", label: "1CBS 2Fo-Fc", id: "v1" });
+    expect(studio.calls[0]).toEqual({ method: "evaluateMapModelMetrics", args: ["s1", "v1"] });
   });
 });
 

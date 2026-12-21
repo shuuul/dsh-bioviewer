@@ -1,17 +1,20 @@
 /**
  * MolStudio's WebAssembly engines, wired for the DSH shell.
  *
- * `@molstudio/core` ships four wasm kernels and each is loaded lazily, per
+ * `@molstudio/core` 0.4 ships five wasm kernels and each is loaded lazily, per
  * feature:
  *
  * - **surface** (0.1.6+): marching-cubes isosurfaces for volumes, replacing
  *   Mol*'s parsed isosurface. 0.3 also routes structure superposition
- *   (US-align) through the same module, which is why it grew from 55 KB to
- *   675 KB.
+ *   (US-align) through the same module, and 0.4 adds region variants
+ *   (`mc_mesh_region`/`mc_lines_region`).
  * - **metrics** (0.2+): validation scores — Q-score, map-model CC, DockQ,
  *   half-map FSC, pLDDT/prediction metrics.
  * - **trajectory** (0.3+): decodes MD coordinate formats (XTC/TRR/DCD/NC/…).
- * - **vesper** (0.2+): flash fitting of a structure or map into a density map.
+ * - **flashvesper** (renamed from vesper in 0.4): FlashVESPER fitting of a
+ *   structure or map into a density map, with a WebGPU path and a CPU pool.
+ * - **crystallography** (0.4): MTZ and structure-factor CIF reflection parsing
+ *   and mixed-radix 3D FFT synthesis of 2Fo-Fc / Fo-Fc maps.
  *
  * The packaged defaults cannot work here. Every engine resolves its module with
  * `new URL("../assets/molstudio-*.wasm", import.meta.url)` and its worker with
@@ -21,10 +24,10 @@
  * machine's* absolute `file://` path, so every default points at a file that
  * does not exist in the browser: the worker silently falls back to the main
  * thread and the wasm `fetch` fails, leaving the feature broken with no visible
- * error. All four are therefore embedded by `scripts/sync-molstudio-assets.ts`
+ * error. All five are therefore embedded by `scripts/sync-molstudio-assets.ts`
  * (see `./generated/molstudio-assets.ts`) and handed over explicitly.
  *
- * Wiring all four is not optional polish: `<Studio>` 0.3 exposes the engines
+ * Wiring all five is not optional polish: `<Studio>` exposes the engines
  * from its toolbar, and it enables those controls from the scene alone — one
  * structure turns on Metrics, one structure plus one volume turns on Fit map
  * (the exact shape `bio_add` produces). An unwired engine would mean a button
@@ -69,32 +72,34 @@ function workerFactory(source: string): () => Worker {
 export const SURFACE_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.surface);
 export const METRICS_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.metrics);
 export const TRAJECTORY_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.trajectory);
-export const VESPER_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.vesper);
+export const FLASHVESPER_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.flashvesper);
+export const CRYSTALLOGRAPHY_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.crystallography);
 
 /** Volume isosurface engine (also carries structure superposition). */
 export const makeSurfaceWorker = workerFactory(MOLSTUDIO_ENGINES.surface.workerSource);
 export const makeMetricsWorker = workerFactory(MOLSTUDIO_ENGINES.metrics.workerSource);
 export const makeTrajectoryWorker = workerFactory(MOLSTUDIO_ENGINES.trajectory.workerSource);
-export const makeVesperWorker = workerFactory(MOLSTUDIO_ENGINES.vesper.workerSource);
+export const makeFlashVesperWorker = workerFactory(MOLSTUDIO_ENGINES.flashvesper.workerSource);
+export const makeCrystallographyWorker = workerFactory(MOLSTUDIO_ENGINES.crystallography.workerSource);
 
 /**
- * Vesper's CPU fallback runs on a *separate* pool of workers whose script is
- * not the GPU one; without `makeCpuWorker` it would use the module default and
- * fitting would fail whenever WebGPU is unavailable.
+ * FlashVESPER's CPU fallback runs on a *separate* pool of workers whose script
+ * is not the GPU one; without `makeCpuWorker` it would use the module default
+ * and fitting would fail whenever WebGPU is unavailable.
  *
  * The factory is built on first use, not at import time: a generated file that
  * lost this entry should degrade to "fitting unavailable", not throw while the
  * plugin is loading. The engine catches the throw and falls back.
  */
-const VESPER_CPU_WORKER_SOURCE = MOLSTUDIO_ENGINES.vesper.cpuWorkerSource;
+const FLASHVESPER_CPU_WORKER_SOURCE = MOLSTUDIO_ENGINES.flashvesper.cpuWorkerSource;
 let cpuWorkerFactory: (() => Worker) | undefined;
-export function makeVesperCpuWorker(): Worker {
-  if (VESPER_CPU_WORKER_SOURCE === undefined) {
+export function makeFlashVesperCpuWorker(): Worker {
+  if (FLASHVESPER_CPU_WORKER_SOURCE === undefined) {
     throw new Error(
-      "dsh-bioviewer: the synced vesper assets have no CPU-pool worker; rerun `bun run sync:molstudio-assets`",
+      "dsh-bioviewer: the synced flashvesper assets have no CPU-pool worker; rerun `bun run sync:molstudio-assets`",
     );
   }
-  cpuWorkerFactory ??= workerFactory(VESPER_CPU_WORKER_SOURCE);
+  cpuWorkerFactory ??= workerFactory(FLASHVESPER_CPU_WORKER_SOURCE);
   return cpuWorkerFactory();
 }
 
@@ -119,9 +124,13 @@ export const STUDIO_OPTIONS: MolStudioOptions = {
     wasmUrl: TRAJECTORY_WASM_URL,
     makeWorker: makeTrajectoryWorker,
   },
-  vesperEngine: {
-    wasmUrl: VESPER_WASM_URL,
-    makeWorker: makeVesperWorker,
-    makeCpuWorker: makeVesperCpuWorker,
+  flashVesperEngine: {
+    wasmUrl: FLASHVESPER_WASM_URL,
+    makeWorker: makeFlashVesperWorker,
+    makeCpuWorker: makeFlashVesperCpuWorker,
+  },
+  crystallographyEngine: {
+    wasmUrl: CRYSTALLOGRAPHY_WASM_URL,
+    makeWorker: makeCrystallographyWorker,
   },
 };

@@ -10,7 +10,8 @@
  * descriptor side, and a new payload object identity is the component's only
  * reload signal.
  *
- * A payload is local bytes, a database entry (`pdb:` / `alphafold:` / `emdb:`)
+ * A payload is local bytes, a database entry (`pdb:` / `alphafold:` / `emdb:` /
+ * `xray:`)
  * or a parsed marker model. A database entry has no bytes at all:
  * `loadIntoStudio` hands the accession to MolStudio's own loader, which does
  * the network fetch, so the loading state below covers a slow or failing
@@ -279,6 +280,8 @@ function structureLoadingDetail(payload: StructurePayload, translate: Translate)
       return translate("load.alphafold", { id });
     case "emdb":
       return translate("load.emdb", { id });
+    case "xray":
+      return translate("load.xray", { id });
   }
 }
 

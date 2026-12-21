@@ -3,13 +3,15 @@
  * Regenerates `src/client/generated/molstudio-assets.ts` from the installed
  * `@molstudio/core`.
  *
- * Why this exists: `@molstudio/core` ships four WebAssembly engines — the
- * surface/isosurface kernel (0.1.6+), and the metrics, trajectory and vesper
- * kernels added in 0.2/0.3 — and every one of them resolves its wasm module and
+ * Why this exists: `@molstudio/core` ships five WebAssembly engines — the
+ * surface/isosurface kernel (0.1.6+), the metrics, trajectory and former
+ * vesper/now FlashVESPER kernels added in 0.2/0.3, and the crystallography
+ * kernel added in 0.4 — and every one of them resolves its wasm module and
  * its worker from `import.meta.url`:
  *
  * - `dist/compute/wasm-core.js` / `metrics-wasm.js` / `trajectory-wasm.js` /
- *   `vesper-wasm.js`: `new URL("../assets/molstudio-*.wasm", import.meta.url)`
+ *   `flashvesper-wasm.js` / `crystallography-wasm.js`:
+ *   `new URL("../assets/molstudio-*.wasm", import.meta.url)`
  * - `dist/compute/*-engine.js`: `new Worker(new URL("./*-worker.js", import.meta.url), { type: "module" })`
  *
  * Our client half is a single classic script served from
@@ -21,9 +23,10 @@
  * blob-URL source keeps the plugin self-contained: nothing is fetched from the
  * host at runtime.
  *
- * `<Studio>` 0.3 exposes the new engines from its toolbar (align/fit/metrics
- * panels), so leaving any of them pointed at a dead default would advertise a
- * feature that cannot work.
+ * `<Studio>` exposes the engines from its toolbar (align/fit/metrics panels),
+ * and 0.4's crystallography loaders route their reflection synthesis through
+ * the fifth kernel, so leaving any of them pointed at a dead default would
+ * advertise a feature that cannot work.
  *
  * The assets are pinned to the installed package; the generated module records
  * their digests and `tests/wasm-asset.test.ts` fails when the package moves
@@ -59,7 +62,7 @@ interface EngineSpec {
   readonly worker: string;
   /** The module the worker imports, hashed so a stale bundle is detectable. */
   readonly module: string;
-  /** Additional worker scripts (vesper's CPU pool has one of its own). */
+  /** Additional worker scripts (FlashVESPER's CPU pool has one of its own). */
   readonly extraWorkers?: readonly { readonly key: string; readonly worker: string; readonly module: string }[];
 }
 
@@ -83,11 +86,17 @@ const ENGINES: readonly EngineSpec[] = [
     module: "trajectory-wasm.js",
   },
   {
-    key: "vesper",
-    wasm: "molstudio-vesper.wasm",
-    worker: "vesper-worker.js",
-    module: "vesper-wasm.js",
-    extraWorkers: [{ key: "cpuWorker", worker: "vesper-cpu-worker.js", module: "vesper-wasm.js" }],
+    key: "flashvesper",
+    wasm: "molstudio-flashvesper.wasm",
+    worker: "flashvesper-worker.js",
+    module: "flashvesper-wasm.js",
+    extraWorkers: [{ key: "cpuWorker", worker: "flashvesper-cpu-worker.js", module: "flashvesper-wasm.js" }],
+  },
+  {
+    key: "crystallography",
+    wasm: "molstudio-crystallography.wasm",
+    worker: "crystallography-worker.js",
+    module: "crystallography-wasm.js",
   },
 ];
 
@@ -97,7 +106,7 @@ const ENGINES: readonly EngineSpec[] = [
  * A worker runs from a blob URL in the page, so a module worker would need its
  * `./*-wasm.js` import resolved; the IIFE form inlines it. `import.meta` is a
  * syntax error in a classic script, and Bun only folds it away for some of the
- * upstream workers (vesper's keeps `new URL("../assets/…", import.meta.url)`),
+ * upstream workers (FlashVESPER's keeps `new URL("../assets/…", import.meta.url)`),
  * so it is rewritten to the same inert URL the client bundle defines. Those
  * defaults are dead code either way: every engine is handed its wasm explicitly.
  */
@@ -245,7 +254,7 @@ export interface MolStudioEngineAsset {
   readonly workerSha256: string;
   /** Classic-worker source for the engine's worker tier. */
   readonly workerSource: string;
-  /** Vesper's CPU-pool worker; absent on the other engines. */
+  /** FlashVESPER's CPU-pool worker; absent on the other engines. */
   readonly cpuWorkerSource?: string;
   readonly cpuWorkerSha256?: string;
   readonly cpuWorkerModuleSha256?: string;

@@ -18,7 +18,7 @@
  * They deliberately coexist with better-sidebar's own `sidebar_open` and are
  * not a replacement for it: `sidebar_open` opens anything the editor can
  * render, while these are bio-aware — they validate the extension against our
- * format table, accept `pdb:` / `alphafold:` / `emdb:` accessions that have no
+ * format table, accept `pdb:` / `alphafold:` / `emdb:` / `xray:` accessions that have no
  * local path at all, and refuse an unsupported file with the list of supported
  * formats instead of opening it as text. The descriptions say so, because the
  * model picks between the tools from the description alone.
@@ -47,6 +47,8 @@ import {
   MEASURE_REQUIREMENTS,
   metricNeedsDistinctLabels,
   MAX_COMMAND_LABELS,
+  TRAJECTORY_ANALYSIS_MAX_FRAMES,
+  TRAJECTORY_ANALYSIS_MAX_PROFILE_POINTS,
   type AlignMethod,
   type CommandJson,
   type CommandResult,
@@ -84,7 +86,7 @@ const SUPPORTED =
   `Supported extensions: ${supportedExtensionsText()} (each is also accepted with a .gz suffix). `;
 
 const TARGET_DESCRIPTION =
-  "a file path (absolute or relative to the session working directory), or a database structure as `pdb:1cbs`, `alphafold:P00533` or `emdb:EMD-1234`";
+  "a file path (absolute or relative to the session working directory), or a database entry as `pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234` or `xray:1cbs` (X-ray 2Fo-Fc / Fo-Fc maps plus the PDB model)";
 
 /** Extract the calling agent or throw the canonical "no agent" error. */
 function requireAgent(agent: ToolRunContext["agent"], tool: string): NonNullable<ToolRunContext["agent"]> {
@@ -194,7 +196,7 @@ export function registerViewerTools(ctx: Context, registry: OpenRegistry): () =>
       "Open a biomolecular file or a database structure in a new BioViewer tab. "
       + "Use this instead of sidebar_open for structures and molecules: the extension is validated against the supported biomolecular formats "
       + "(an unsupported file is refused with an actionable error rather than opened in the text editor), and a database entry is addressed directly "
-      + "as `pdb:1cbs`, `alphafold:P00533` or `emdb:EMD-1234` with no local file involved. "
+      + "as `pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234` or `xray:1cbs` with no local file involved. "
       + "Use bio_add to stack another object into a viewer that is already open (overlay a map, add markers, load a second structure). "
       + SUPPORTED
       + "The path may be absolute or relative to the session working directory. "
@@ -219,7 +221,7 @@ export function registerViewerTools(ctx: Context, registry: OpenRegistry): () =>
       + "Use this to overlay a density map on a structure, draw Chimera markers over a map, or load a second PDB next to the first. "
       + "If no BioViewer is open in this session, one is created first (same as bio_open). "
       + "Use bio_open instead when you want a separate tab. "
-      + "A database entry is addressed as `pdb:1cbs`, `alphafold:P00533` or `emdb:EMD-1234`. "
+      + "A database entry is addressed as `pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234` or `xray:1cbs`. "
       + SUPPORTED
       + "The path may be absolute or relative to the session working directory. "
       + "The add lands in the CALLING session's sidebar: while that session's sidebar view is not connected, "
@@ -279,11 +281,12 @@ const METRIC_HELP: Readonly<Record<MeasureMetric, string>> = {
   fsc: "half-map volume + half-map volume",
   geometry: "structure",
   prediction: "structure (pLDDT / PAE / pTM, from a prediction model)",
+  trajectory: "MD trajectory structure (RMSD, radius of gyration, per-residue RMSF)",
 };
 
 const LABEL_ORDER_HELP =
   "Label order: qscore/cc = [structure, volume]; dockq = [reference structure, mobile structure]; "
-  + "fsc = [half-map 1, half-map 2]; geometry/prediction = [structure]. ";
+  + "fsc = [half-map 1, half-map 2]; geometry/prediction/trajectory = [structure]. ";
 
 const MEASURE_PARAMETERS = {
   metric: {
@@ -521,6 +524,7 @@ export function registerAnalysisTools(ctx: Context, registry: CommandRegistry): 
       + "The objects must already be loaded in the calling session's BioViewer. "
       + `The call waits up to ${COMMAND_WAIT_MS / 1000} s and fails with a readable error when no client is connected, `
       + "a label is missing or has the wrong kind, the engine rejects the measurement, or the wait expires. "
+      + `For metric "trajectory", RMSD/Rg/times cover at most the first ${TRAJECTORY_ANALYSIS_MAX_FRAMES} frames and the per-residue RMSF profile is sampled to at most ${TRAJECTORY_ANALYSIS_MAX_PROFILE_POINTS} points; the full pairwise matrix is not returned. `
       + "It does not open a tab and does not change the view.",
     parameters: MEASURE_PARAMETERS,
     output: {

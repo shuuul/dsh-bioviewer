@@ -29,7 +29,7 @@ Mol\*.
 | `bun run check:specs` | Validate tracked spec structure, lifecycle, IDs and index |
 | `bun run verify:fast` | specs → lint → typecheck → build → test. **The gate**: `.husky/pre-push` and CI both run exactly this |
 | `bun run screenshots` | Rebuild App Store-style product shots into `docs/screenshots/` (needs local Chrome + ffmpeg) |
-| `bun run sync:molstudio-assets` | Regenerate `src/client/generated/molstudio-assets.ts` (four embedded wasm modules + five workers) from the installed `@molstudio/core`; the gate fails if it is stale |
+| `bun run sync:molstudio-assets` | Regenerate `src/client/generated/molstudio-assets.ts` (five embedded wasm modules + six workers) from the installed `@molstudio/core`; the gate fails if it is stale |
 | `bun run sync:mark` | Regenerate `src/client/generated/mark.ts` (the tab mark as a data URL) from `resources/img/icon-tab.svg`; `tests/mark.test.ts` fails if it is stale |
 | `bun run build --no-minify` | Unminified bundle, for reading the emitted code |
 
@@ -61,7 +61,7 @@ Keep frontmatter flat scalar and the two index tables numerically ascending.
 its unfinished browser/UI checks completed without fresh evidence in the active spec.
 The dependency-free validator runs from cwd, and regression fixtures execute the real
 script. CI must run the shared gate on Markdown/spec-only PRs too. Preserve Bun
-1.4.5 in packageManager/CI (update both deliberately) and the existing manual-only
+1.5.0 in packageManager/CI (update both deliberately) and the existing manual-only
 release policy; a spec-system change is not permission to add release automation.
 
 ## Architecture
@@ -77,7 +77,7 @@ flowchart TD
   gunzip["gunzip() via DecompressionStream"]
   payload["ViewerPayload (bytes | structure | markers | trajectory)"]
   viewer["BioViewer → &lt;Studio&gt;"]
-  molstudio["MolStudio (loadStructure / loadVolume / loadPdb / loadAlphaFoldDb / loadEmdb / loadMarkers)"]
+  molstudio["MolStudio (loadStructure / loadVolume / loadPdb / loadAlphaFoldDb / loadEmdb / loadXrayDensity / loadMarkers)"]
   molstar["Mol*"]
 
   model["model calls bio_open / bio_add"]
@@ -123,19 +123,19 @@ mounted. Both end at `MolStudio`.
 | `src/client/file-provider.ts` | `HostFileProvider` adapter over those two routes, handed to `<Studio fileProvider>` and `<StudioWorkspace fileProvider>`. |
 | `src/client/trajectory.ts` | `pairTrajectoryPayload`: coordinate file + sibling topology, shared by the file viewer and an agent open. |
 | `src/client/paths.ts` | `baseName` / `parentDirOf`, separator-agnostic (Windows drive paths arrive with backslashes). |
-| `src/shared/formats.ts` | Pure format table + `detectBioFile` / `isBioFile`. Zero imports. Trajectory coordinates are a table kind of their own (`xtc`, `trr`, `dcd`, `nc`/`nctraj`/`ncdf`, `lammpstrj`); a topology (`.psf`/`.prmtop`/`.top`) is deliberately *not* a viewer format. |
-| `src/shared/opens.ts` | The agent-open wire contract (`OpenRequest`, `parseOpenTarget`, …). Shared by both halves. |
+| `src/shared/formats.ts` | Pure format table + `detectBioFile` / `isBioFile`. Zero imports. Volume formats include crystallography (`mtz`, `sfcif`/`sf`); structure-factor CIF named `*.sf.cif` is detected ahead of the generic `.cif` route (the load path re-detects anyway). Trajectory coordinates are a table kind of their own (`xtc`, `trr`, `dcd`, `nc`/`nctraj`/`ncdf`, `lammpstrj`); a topology (`.psf`/`.prmtop`/`.top`) is deliberately *not* a viewer format. |
+| `src/shared/opens.ts` | The agent-open wire contract (`OpenRequest`, `parseOpenTarget`, …). Shared by both halves. Database sources are `pdb`, `alphafold`, `emdb` and `xray` (the last accepts the `xray:` / `xray-density:` prefix and loads `loadXrayDensity(id, { includeStructure: true })`). |
 | `src/shared/commands.ts` | The analysis wire contract (command/result envelopes, metric requirements, parsers). No DOM, no cordis. |
 | `src/client/bytes.ts` | Fetches raw bytes from the host media route and gunzips them. |
-| `src/client/load.ts` | `loadIntoStudio`: routes a payload to `loadStructure`/`loadVolume`/`loadPdb`/…/`loadMarkers`/`loadTrajectory`, and replaces a same-label object instead of stacking a duplicate. |
+| `src/client/load.ts` | `loadIntoStudio`: routes a payload to `loadStructure`/`loadVolume`/`loadPdb`/…/`loadXrayDensity`/`loadMarkers`/`loadTrajectory`, and replaces a same-label object instead of stacking a duplicate. MTZ/SF-CIF files synthesize one volume per reflection channel under `<base> (2Fo-Fc)` / `(Fo-Fc)` / `(Anom)` / `(Map)` labels, and X-ray density produces `<ID>` plus `<ID> 2Fo-Fc` / `<ID> Fo-Fc`, so replacement matches those derived label+kind pairs rather than the file title. |
 | `src/client/studio.tsx` | `BioViewer`: renderer of an already-fetched payload; registers its studio so `bio_add` can stack further objects. |
 | `src/client/cmm.ts` | Pure, DOM-free `.cmm` parser producing `@molstudio/core`'s `MarkerSet[]`. |
 | `src/client/file-view.tsx` | The viewer's leaf components (`BioFileView`, `StructureTabView`, `BioNotice`). Every payload carries a `kind`, so there is one render path. |
 | `src/client/theme.ts` | DSH colour-scheme detection (mirrors the host's own logic). |
-| `src/client/engines.ts` | The four wasm-engine wiring: `<Studio studioOptions>` gets an embedded data-URL wasm plus blob-URL workers for surface, metrics, trajectory and vesper, with the packaged defaults left dead. |
-| `src/client/generated/molstudio-assets.ts` | Generated wasm bytes, worker sources and their digests (2.8 MB). Regenerate with `bun run sync:molstudio-assets`; never edit by hand. |
+| `src/client/engines.ts` | The five wasm-engine wiring: `<Studio studioOptions>` gets an embedded data-URL wasm plus blob-URL workers for surface, metrics, trajectory, FlashVESPER (`flashVesperEngine`) and crystallography (`crystallographyEngine`), with the packaged defaults left dead. |
+| `src/client/generated/molstudio-assets.ts` | Generated wasm bytes, worker sources and their digests (3.1 MB). Regenerate with `bun run sync:molstudio-assets`; never edit by hand. |
 | `scripts/build.ts` | The build. Produces both halves, the `__ModuleLoader__` wrapper, and defines an inert `import.meta.url` so no builder path lands in the bundle. |
-| `scripts/sync-molstudio-assets.ts` | Regenerates the embedded MolStudio engine assets from `node_modules` (4 wasm modules, 5 workers); `tests/wasm-asset.test.ts` enforces the copies. |
+| `scripts/sync-molstudio-assets.ts` | Regenerates the embedded MolStudio engine assets from `node_modules` (5 wasm modules, 6 workers); `tests/wasm-asset.test.ts` enforces the copies. |
 
 ## Host contracts you must not break
 
@@ -225,6 +225,16 @@ These were read out of the installed `dsh-better-sidebar` and
      as `"structure"` matches nothing on reload and silently restores the
      duplicate-stacking bug. When a studio cannot report a kind the match falls
      back to label-only, so it replaces rather than silently removing nothing.
+   - **derived labels**: `loadVolume({ format: "mtz" | "sfcif" })` is
+     intercepted by MolStudio 0.4 and synthesizes maps named
+     `<base> (2Fo-Fc)` / `(Fo-Fc)` / `(Anom)` / `(Map)` (stripping `.mtz` or
+     `.(sf.?cif|sfcif|cif|ent)` from the label exactly as
+     `volume/crystallography.js` does; a bare `.sf` is not stripped); X-ray
+     density (`loadXrayDensity(..., { includeStructure: true })`) creates the
+     structure `<ID>` plus volumes `<ID> 2Fo-Fc` and `<ID> Fo-Fc`. `load.ts`
+     mirrors those derivations and removes the full label+kind set before
+     loading, so a reload replaces all generated objects instead of stacking a
+     second set of channels.
    The workspace keeps the same rule: every MolStudio tab is its own studio and
    every payload reaching it goes through `loadIntoStudio`, so an in-place reload
    (or a second `bio_add` of the same label) replaces within that tab. The agent
@@ -293,7 +303,7 @@ These were read out of the installed `dsh-better-sidebar` and
     is only `data`, `structure`, `preset`), so this plugin cannot build the shape
     node itself. MolStudio can: `MolStudio.loadMarkers(set)` adds a set as one
     object, and `setMarkerColor` / `setMarkerSize` drive its display. **This API
-    does not exist in 0.1.3** — markers need ≥ 0.1.4 and the repo pins `^0.3.6` (the wasm
+    does not exist in 0.1.3** — markers need ≥ 0.1.4 and the repo pins `^0.4.0` (the wasm
     wiring below needs 0.1.6+); lowering the pin silently turns every marker model
     back into an error and disables the wasm engines. `src/client/cmm.ts` therefore
     only has to produce `MarkerSet[]`; `loadIntoStudio` hands each set to
@@ -307,18 +317,25 @@ These were read out of the installed `dsh-better-sidebar` and
     clamps colours to `#rrggbb`), so the parser stays the only place that needs
     to know the rule.
 
-13. **Every wasm engine is embedded, never routed.** `@molstudio/core` 0.3.6
-    ships four engines, and each builds its wasm module **and** its worker from
+13. **Every wasm engine is embedded, never routed.** `@molstudio/core` 0.4.0
+    ships five engines, and each builds its wasm module **and** its worker from
     `import.meta.url`:
-    - **surface** — `molstudio-wasm-engine.wasm` (674,683 B): marching-cubes
+    - **surface** — `molstudio-wasm-engine.wasm` (748,956 B): marching-cubes
       isosurfaces for volumes, plus the US-align kernels structure superposition
-      uses. Sources: `dist/compute/wasm-core.js`, `dist/compute/worker-engine.js`.
-    - **metrics** — `molstudio-metrics.wasm` (673,047 B): Q-score, map-model CC,
+      uses; 0.4 adds region exports `mc_mesh_region` / `mc_lines_region`.
+      Sources: `dist/compute/wasm-core.js`, `dist/compute/worker-engine.js`.
+    - **metrics** — `molstudio-metrics.wasm` (675,426 B): Q-score, map-model CC,
       DockQ, half-map FSC, prediction metrics.
-    - **trajectory** — `molstudio-trajectory.wasm` (217,080 B): MD coordinate
-      decoding.
-    - **vesper** — `molstudio-vesper.wasm` (553,489 B): flash fitting, with a
-      *second* worker for its CPU pool (`vesper-cpu-worker.js`).
+    - **trajectory** — `molstudio-trajectory.wasm` (198,266 B): MD coordinate
+      decoding, including the 0.4 `tj_analyze_cpu` RMSD/Rg/RMSF path.
+    - **flashvesper** (renamed from `vesper` in 0.4) —
+      `molstudio-flashvesper.wasm` (613,174 B): FlashVESPER fitting with
+      WebGPU and CPU paths, plus a *second* worker for its CPU pool
+      (`flashvesper-cpu-worker.js`). The option key is `flashVesperEngine`.
+    - **crystallography** — `molstudio-crystallography.wasm` (130,264 B):
+      MTZ / structure-factor CIF reflection parsing and 2Fo-Fc / Fo-Fc map
+      synthesis (`crystallography-worker.js`, `crystallography-wasm.js`); the
+      option key is `crystallographyEngine`.
 
     Our client half is one classic script (`import.meta` is not a module) and the
     shell serves no sibling asset, while Bun *rewrites* `import.meta.url` to the
@@ -331,16 +348,17 @@ These were read out of the installed `dsh-better-sidebar` and
     `makeWorker`/`makeCpuWorker` callbacks, and `src/client/studio.tsx` passes
     `studioOptions={STUDIO_OPTIONS}`.
 
-    **All four are wired, not just the surface one.** `<Studio>` 0.3 exposes the
+    **All five are wired, not just the surface one.** `<Studio>` exposes the
     analysis engines from its toolbar and enables the controls from the scene
     alone — one structure enables Metrics, one structure *plus one volume*
-    enables Fit map, which is exactly what `bio_add` stacks — so an unwired
-    engine is an enabled button that always fails. Contract 12's marker argument
+    enables Fit map, crystallography loaders call the crystallography engine,
+    and trajectory analysis calls the trajectory engine — so an unwired engine
+    is an enabled button that always fails. Contract 12's marker argument
     applies verbatim.
 
     `tests/wasm-asset.test.ts` fails when the installed package moves without a
     re-sync (version, wasm bytes, wasm sha256, upstream worker and module
-    digests), instantiates all four modules and asserts a few ABI exports each,
+    digests), instantiates all five modules and asserts a few ABI exports each,
     and compiles every worker as a classic script. `tests/build.test.ts`'s C4
     block then proves the built bundle carries each base64 exactly once and no
     `file:///` or builder path. A MolStudio bump is `bun install` +
@@ -348,11 +366,11 @@ These were read out of the installed `dsh-better-sidebar` and
 
     Two things to keep when touching the sync script:
     - **Rewrite `import.meta.url` inside every bundled worker.** Bun folds it
-      away for surface/metrics/trajectory but not for vesper, and a classic
+      away for surface/metrics/trajectory but not for FlashVESPER, and a classic
       worker that still contains `import.meta` fails to parse, so the script
       replaces it with the same inert URL `scripts/build.ts` defines and then
       compiles the result with `new Function`.
-    - **Keep `MOLSTUDIO_ENGINES` explicitly typed.** It holds 2.8 MB of base64;
+    - **Keep `MOLSTUDIO_ENGINES` explicitly typed.** It holds 3.1 MB of base64;
       an inferred literal makes `tsc` refuse to emit the declarations (TS7056).
 
     `preferMainThread` stays unset so the worker tier is tried first: mesh
@@ -390,6 +408,15 @@ These were read out of the installed `dsh-better-sidebar` and
     poll (with `null`) and every pending request (with `aborted`) so a closing
     tab cannot leave a tool waiting. A result POST that arrives after that is
     refused.
+
+    The 0.4 `trajectory` metric runs `MolStudio.analyzeTrajectory(id, { refFrame: 0,
+    maxFrames: 200, pairwise: false })` and projects the result into plain
+    numbers: at most 200 RMSD/Rg/times points, plus a per-residue RMSF profile
+    sampled to at most 512 points (`TRAJECTORY_ANALYSIS_MAX_FRAMES` /
+    `TRAJECTORY_ANALYSIS_MAX_PROFILE_POINTS` in `src/shared/commands.ts`). It
+    deliberately omits `pairwiseRmsd`, whose frame² matrix would blow the
+    command-result node budget; never widen these caps without rechecking
+    `parseCommandResult`'s budget.
 
 15. **One sidebar tab, N MolStudio tabs — and no `selectTab`.**
     `<StudioWorkspace>` (spec 012) owns the tab bar: `addTab(spec?)` returns
@@ -447,17 +474,22 @@ These were read out of the installed `dsh-better-sidebar` and
 
 ## DSH version coupling
 
-The repo is built and tested against **DSH 0.3.0-rc.2**, the runtime inside the
-desktop app: `@deepseek-ai/*` devDependencies are `^0.3.0-rc.2`. The declared
+The repo is built and tested against **DSH 0.3.0-rc.4**, the runtime inside the
+desktop app: `@deepseek-ai/*` devDependencies are `^0.3.0-rc.4`. The declared
 **floor stays `0.3.0-rc.1`** on purpose: `engines.dsh` is `^0.3.0-rc.1` (when it
 is present it decides **alone** — DSH then ignores every `@deepseek-ai/*` peer
 range), the `@deepseek-ai/dsh-tools` **peer** floor is `^0.3.0-rc.1`, and the
 only break the rc.1 → rc.2 guide lists (`v0.3.0-rc.1/`) is the retired Computer
-use bundle, which touches nothing here. A pre-release comparator set of the same
+use bundle, which touches nothing here; the package's upgrade guide has no
+`v0.3.0-rc.3` / `v0.3.0-rc.4` entries, so the host contracts here are
+unchanged. A pre-release comparator set of the same
 `[major,minor,patch]` tuple admits later prereleases, so `^0.3.0-rc.1` accepts
-`0.3.0-rc.2` and `0.3.0` while still refusing `0.4.0`. The other declared
-requirements are `@deepseek-ai/cordis` `^4.2.0` (0.3.0's own cordis) and
+`0.3.0-rc.4` and `0.3.0` while still refusing `0.4.0`. The other declared
+requirements are `@deepseek-ai/cordis` `^4.2.0` (devDependency `^4.2.1`, the
+version in the 0.3.0-rc.4 runtime) and
 `engines.node` `>=24.22.3` (the host's own floor: `^24.22.3 || >=26.13.1`).
+The repo also declares `packageManager: "bun@1.5.0"`, matching `@types/bun`
+and both GitHub workflows.
 
 The optional `dsh-better-sidebar` peer spans `>=0.34.0 <0.36.0`, tested against
 **0.35.1**. 0.35.1's `client/service` surface is byte-identical to 0.34.0's
@@ -559,8 +591,10 @@ React runtime swap and two registry facts worth pinning:
 
 ## Verifying on a real host
 
-The verified host is **0.3.0-rc.2** (`dsh --version`); the manifest floor is
-still `0.3.0-rc.1`, whose only rc.2 delta is unrelated (see above). Unit tests
+The verified host is **0.3.0-rc.4** (`dsh --version`; installed desktop runtime
+reports `0.3.0-rc.4`, `cordis` 4.2.1, Node 24.22.3); the manifest floor is
+still `0.3.0-rc.1`, whose only rc.2 delta and later rc changes are unrelated
+(see above). Unit tests
 with a fake ctx cannot see ordering, activation or HTTP behaviour.
 The cheap end-to-end check uses a **throwaway** `DSH_HOME` so the user's
 `~/.dsh` is never touched. Inside the desktop app `dsh` is not on `PATH`: run the
@@ -580,7 +614,7 @@ Then, with the token exchanged for a cookie:
 | Probe | Expected |
 | --- | --- |
 | `GET /` | 200; `window.__DSH_BOOT__` contains a `dsh-bioviewer` row |
-| `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, ~6.8 MB |
+| `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, ~7.5 MB |
 | any `/bioviewer/*` (no cookie) | `401 unauthorized` (text/plain) from the **shell**, which admits every route before its handler — it therefore says nothing about our routes |
 | `GET /bioviewer/open?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"request":null}}` — with a cookie this is the only probe that proves the route registered |
 | `GET /bioviewer/open` (no sessionId) | `400` `bad-request` |
@@ -621,8 +655,10 @@ touched.
 - **Format identifiers are facts, not choices.** `molstarFormat` values must come
   from Mol\*'s built-in lists (trajectory: `mmcif`, `cifCore`, `pdb`, `pdbqt`,
   `pqr`, `gro`, `xyz`, `lammps_data`, `lammps_traj_data`, `mol`, `sdf`, `mol2`;
-  volume: `ccp4`, `dsn6`, `cube`, `dx`, `dscif`). Verify against
-  `node_modules/molstar` before adding one.
+  volume: `ccp4`, `dsn6`, `cube`, `dx`, `dscif`; `@molstudio/core` 0.4's
+  `VolumeFormat` also accepts `mtz` and `sfcif`, which its crystallography
+  engine intercepts in `loadVolume`, and which Mol\* 5.14's volume registry
+  also names). Verify against `node_modules/molstar` before adding one.
 - **Styling is token-only.** Consume `--dsw-alias-*` / `--dsw-font-*` / `--ds-*`;
   no hardcoded colors. `tests/theme` does not exist here, so this is on review.
 - **`import type {} from "dsh-better-sidebar/client/service"`** is the only
@@ -665,7 +701,7 @@ touched.
   a hard 5 s timeout for the same reason.
 - `tests/wasm-asset.test.ts` pins the embedded engine copies to the installed
   `@molstudio/core` (version, byte length, sha256, upstream worker and module
-  digests for all five workers), instantiates all four modules and asserts a few
+  digests for all six workers), instantiates all five modules and asserts a few
   ABI exports each, checks every worker source compiles as a classic script and
   contains no `import.meta`, and proves each factory throws without
   `Worker`/`Blob`. `tests/build.test.ts`'s C4 block then proves the built bundle
@@ -681,7 +717,8 @@ touched.
   `assertSupportedJsonSchema`, and the executor against a fake `CommandStudio`.
   It asserts the payload is small lossless JSON: projecting typed arrays through
   `JSON.stringify` would ship a `Float32Array` as an object keyed `"0"`, `"1"`, …
-  and blow the tool result size for no gain.
+  and blow the tool result size for no gain. The `trajectory` metric case pins
+  the frame cap, 512-point RMSF sampling and omission of the pairwise matrix.
 
 ## Releasing
 

@@ -32,8 +32,21 @@ export const MEASURE_METRICS = [
   "fsc",
   "geometry",
   "prediction",
+  "trajectory",
 ] as const;
 export type MeasureMetric = (typeof MEASURE_METRICS)[number];
+
+/**
+ * Frame cap for the `trajectory` metric (the analysis engine's `maxFrames`).
+ * A result crosses the command wire as JSON and `parseCommandResult` bounds
+ * the node count, so an unbounded per-frame trace would make the answer
+ * unreadable and eventually be rejected; the first 200 frames cover typical
+ * MD previews, and the per-residue RMSF profile is sampled to stay bounded.
+ */
+export const TRAJECTORY_ANALYSIS_MAX_FRAMES = 200;
+
+/** Per-residue RMSF points returned by the `trajectory` metric at most. */
+export const TRAJECTORY_ANALYSIS_MAX_PROFILE_POINTS = 512;
 
 /** The superposition methods `MolStudio.superposeStructures` accepts. */
 export const ALIGN_METHODS = ["us-align", "tm-align", "sequence"] as const;
@@ -64,6 +77,7 @@ export const MEASURE_REQUIREMENTS: Readonly<Record<MeasureMetric, MeasureRequire
   fsc: { kinds: ["volume", "volume"], roles: ["halfMap1", "halfMap2"] },
   geometry: { kinds: ["structure"], roles: ["structure"] },
   prediction: { kinds: ["structure"], roles: ["structure"] },
+  trajectory: { kinds: ["structure"], roles: ["trajectory"] },
 };
 
 /** The object kinds that must be distinct for a metric (same-kind roles). */

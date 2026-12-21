@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "BioViewer",
-    "description": "View biomolecular structures, cryo-EM density maps and small molecules from the filesystem in the sidebar."
+    "description": "View biomolecular structures, cryo-EM and crystallographic density maps, small molecules, markers and MD trajectories from the filesystem in the sidebar."
   }
 }

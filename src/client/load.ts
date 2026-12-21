@@ -6,18 +6,21 @@
  * with a fake studio and without a WebGL context, and so the viewer component
  * never has to know which Mol* entry point a payload belongs to.
  *
- * Three payload families, three routes:
+ * Four payload families, four routes:
  *
  * - `kind: "bytes"` — a file we fetched ourselves. The format table in
  *   `../shared/formats` decides the entry point (`format.kind`) and the Mol*
  *   reader (`format.molstarFormat`).
  * - `kind: "structure"` — a database entry with no local bytes. MolStudio owns
- *   those loaders (`loadPdb` / `loadAlphaFoldDb` / `loadEmdb`), including the
- *   network fetch and, for EMDB, the author-recommended contour level.
+ *   those loaders (`loadPdb` / `loadAlphaFoldDb` / `loadEmdb` /
+ *   `loadXrayDensity`), including the network fetch, the author-recommended
+ *   contour level for EMDB, and the 2Fo-Fc / Fo-Fc pair for X-ray density.
  * - `kind: "markers"` — a `.cmm` marker model, already parsed into MolStudio's
  *   own `MarkerSet` vocabulary by the descriptor. Each set becomes its own
  *   object, drawn *beside* whatever else is in the studio (prompt points over a
  *   density map is the point), so nothing but a same-label set is ever removed.
+ * - `kind: "trajectory"` — a pre-paired topology + coordinates payload
+ *   (`./trajectory.ts`).
  *
  * Loading is *replacing*: the host re-runs the descriptor's `load()` after
  * every successful model write, and the viewer's retry button goes through the
@@ -68,6 +71,8 @@ export interface StudioLike {
   loadAlphaFoldDb?(uniprotId: string): Promise<void>;
   /** `MolStudio.loadEmdb`: downloads the map and applies the author-recommended contour. */
   loadEmdb?(id: string): Promise<void>;
+  /** `MolStudio.loadXrayDensity`: downloads X-ray 2Fo-Fc / Fo-Fc maps (and, with the flag, the model). */
+  loadXrayDensity?(pdbId: string, options?: { includeStructure?: boolean }): Promise<unknown>;
   /** `MolStudio.loadMarkers`: adds one parsed marker set as its own shape object. */
   loadMarkers?(set: MarkerSet): Promise<void>;
   /** `MolStudio.loadTrajectory`: pairs a topology/structure with MD coordinates. */
@@ -153,9 +158,18 @@ async function loadByteFile(studio: StudioLike, payload: BioViewerPayload): Prom
   // Validation stays ahead of the removal so a rejected payload never mutates
   // the studio. A molecule loads as a structure too (Mol* models SDF/MOL2 as
   // structures), so only a volume format is keyed as a volume.
-  await removeObjectsMatching(studio, [
-    { label: title, kind: format.kind === "volume" ? "volume" : "structure" },
-  ]);
+  // MTZ and structure-factor CIF are intercepted by `MolStudio.loadVolume`,
+  // which synthesizes one volume per reflection channel under derived labels
+  // (`<base> (2Fo-Fc)`, `<base> (Fo-Fc)`, …); the title alone never matches
+  // them, so replace those derived labels instead (mirroring core 0.4's
+  // stripping rules in `volume/crystallography.js`).
+  const crystalLabels = crystallographyVolumeLabels(format.id, title);
+  await removeObjectsMatching(
+    studio,
+    crystalLabels === undefined
+      ? [{ label: title, kind: format.kind === "volume" ? "volume" : "structure" }]
+      : crystalLabels.map((label) => ({ label, kind: "volume" })),
+  );
 
   if (format.kind === "volume") {
     await studio.loadVolume({ data: bytes, label: title, format: format.molstarFormat });
@@ -178,13 +192,42 @@ async function loadDatabaseEntry(studio: StudioLike, payload: StructurePayload):
   // PDB and AlphaFold entries are structures; EMDB is a density map and lands as
   // a volume (`loadEmdb` applies `DownloadDensity` and reads the result back out
   // of `plugin.managers.volume.hierarchy`, `packages/core/src/MolStudio.ts:295-304`;
-  // `describeVolume` reports `kind: "volume"`, `:915`).
-  const kind = payload.source === "emdb" ? "volume" : "structure";
-  await removeObjectsMatching(
-    studio,
-    structureLabels(studio, payload).map((label) => ({ label, kind })),
-  );
+  // `describeVolume` reports `kind: "volume"`, `:915`). X-ray density is a
+  // mixed entry: the model (`loadPdb` under the uppercased id) plus two volumes
+  // (`<ID> 2Fo-Fc` and `<ID> Fo-Fc`, `volume/crystallography.js`).
+  const keys =
+    payload.source === "xray"
+      ? [
+          ...structureLabels(studio, payload).map((label) => ({ label, kind: "structure" })),
+          ...xrayVolumeLabels(payload.id).map((label) => ({ label, kind: "volume" })),
+        ]
+      : structureLabels(studio, payload).map((label) => ({
+          label,
+          kind: payload.source === "emdb" ? "volume" : "structure",
+        }));
+  await removeObjectsMatching(studio, keys);
   await load(payload.id);
+}
+
+/** The reflection-channel suffixes `MolStudio.loadMtz` generates for one label. */
+const CRYSTALLOGRAPHY_SUFFIXES = ["2Fo-Fc", "Fo-Fc", "Anom", "Map"] as const;
+
+/**
+ * The labels `MolStudio.loadMtz` / `loadStructureFactors` synthesize for a
+ * file title, or undefined for an ordinary single-object format.
+ */
+function crystallographyVolumeLabels(formatId: string, title: string): readonly string[] | undefined {
+  let base: string | undefined;
+  if (formatId === "mtz") base = title.replace(/\.mtz$/i, "") || "MTZ";
+  else if (formatId === "sfcif") base = title.replace(/\.(sf\.?cif|sfcif|cif|ent)$/i, "") || "SF-CIF";
+  if (base === undefined) return undefined;
+  return CRYSTALLOGRAPHY_SUFFIXES.map((tag) => `${base} (${tag})`);
+}
+
+/** The two volume labels `MolStudio.loadXrayDensity` emits for a PDB id. */
+function xrayVolumeLabels(id: string): readonly string[] {
+  const upper = id.trim().toUpperCase();
+  return [`${upper} 2Fo-Fc`, `${upper} Fo-Fc`];
 }
 
 /**
@@ -257,6 +300,14 @@ function databaseLoader(studio: StudioLike, payload: StructurePayload): (id: str
     case "emdb":
       if (studio.loadEmdb !== undefined) return studio.loadEmdb.bind(studio);
       break;
+    case "xray":
+      if (studio.loadXrayDensity !== undefined) {
+        const load = studio.loadXrayDensity.bind(studio);
+        return async (id: string): Promise<void> => {
+          await load(id, { includeStructure: true });
+        };
+      }
+      break;
   }
   throw new Error(
     `dsh-bioviewer: this Mol* studio cannot open ${payload.source} entries — ` +
@@ -265,7 +316,12 @@ function databaseLoader(studio: StudioLike, payload: StructurePayload): (id: str
 }
 
 /** The `MolStudio` member each source needs, for the missing-loader message. */
-const LOADER_NAME = { pdb: "loadPdb", alphafold: "loadAlphaFoldDb", emdb: "loadEmdb" } as const;
+const LOADER_NAME = {
+  pdb: "loadPdb",
+  alphafold: "loadAlphaFoldDb",
+  emdb: "loadEmdb",
+  xray: "loadXrayDensity",
+} as const;
 
 /**
  * The labels a structure payload may already occupy in Mol*'s object list.
@@ -309,6 +365,8 @@ export function structureLabels(
     }
     case "emdb":
       return [entry.title, normalizeEmdbLabel(id)];
+    case "xray":
+      return [entry.title, id.toUpperCase()];
   }
 }
 
@@ -326,10 +384,10 @@ export type StudioObjectKind = "structure" | "volume" | "markers";
  *
  * The caller has only the string the open tool reported (or the label it can
  * read off the canvas), not the payload that produced the object, so this
- * recognises the three titles {@link structureLabels} emits (`PDB 1CBS`,
- * `AlphaFold P00533`, `EMDB EMD-1234`) and the raw accession forms. Every
- * candidate still goes through `structureLabels`, so the AlphaFold namespace
- * rule (`AF-<accession>-…`) has exactly one implementation.
+ * recognises the database titles {@link structureLabels} emits (`PDB 1CBS`,
+ * `AlphaFold P00533`, `EMDB EMD-1234`, `X-ray Density 1CBS`) and the raw
+ * accession forms. Every candidate still goes through `structureLabels`, so the
+ * AlphaFold namespace rule (`AF-<accession>-…`) has exactly one implementation.
  */
 export function agentLabelCandidates(
   studio: Pick<StudioLike, "getSnapshot">,
@@ -342,6 +400,7 @@ export function agentLabelCandidates(
     [/^pdb\s+(.+)$/i, "pdb"],
     [/^alphafold\s+(.+)$/i, "alphafold"],
     [/^emdb\s+(.+)$/i, "emdb"],
+    [/^x-?ray(?:\s+density)?\s+(.+)$/i, "xray"],
   ];
   for (const [pattern, source] of titles) {
     const match = pattern.exec(wanted);

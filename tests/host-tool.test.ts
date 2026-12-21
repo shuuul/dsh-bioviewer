@@ -449,6 +449,19 @@ describe("resolveOpen: structures", () => {
     expect(resolveOpen("emdb:EMD-1234", undefined, undefined).target).toBe("emdb:EMD-1234");
   });
 
+  test("normalises an X-ray density target and accepts the xray-density alias", () => {
+    expect(resolveOpen("xray:1cbs", undefined, undefined)).toEqual({
+      kind: "structure",
+      request: { kind: "structure", mode: "open", source: "xray", id: "1CBS", title: "X-ray Density 1CBS" },
+      target: "xray:1CBS",
+      title: "X-ray Density 1CBS",
+    });
+    expect(resolveOpen("xray-density:1cbs", undefined, undefined).request).toMatchObject({
+      source: "xray",
+      id: "1CBS",
+    });
+  });
+
   test("a caller-supplied title wins for a structure too", () => {
     expect(resolveOpen("pdb:1cbs", "Cellular retinoic acid-binding protein", undefined).title).toBe(
       "Cellular retinoic acid-binding protein",
@@ -475,6 +488,10 @@ describe("resolveOpen: rejections", () => {
 
   test("refuses a malformed EMDB id", () => {
     expect(() => resolveOpen("emdb:EMD-", undefined, "/work")).toThrow(/not an EMDB id/);
+  });
+
+  test("refuses a malformed X-ray density PDB id", () => {
+    expect(() => resolveOpen("xray:zz", undefined, "/work")).toThrow(/not a 4-character PDB id/);
   });
 
   test("refuses an unknown source prefix instead of reading it as a path", () => {
@@ -509,6 +526,7 @@ describe("bio_open registration", () => {
     expect(definition.description).toContain("pdb:1cbs");
     expect(definition.description).toContain("alphafold:P00533");
     expect(definition.description).toContain("emdb:EMD-1234");
+    expect(definition.description).toContain("xray:1cbs");
     expect(definition.description).toContain("bio_add");
     expect(definition.description).toContain("pdb");
     expect(typeof definition.execute).toBe("function");
@@ -518,6 +536,7 @@ describe("bio_open registration", () => {
     expect(add.description).toContain("stack");
     expect(add.description).toContain("bio_open");
     expect(add.description).toContain("pdb:1cbs");
+    expect(add.description).toContain("xray:1cbs");
   });
 
   test("declares target as the only required parameter, and a closed output object", () => {
@@ -528,6 +547,7 @@ describe("bio_open registration", () => {
     expect(definition.parameters.type).toBe("object");
     expect(definition.parameters.properties?.["target"]?.type).toBe("string");
     expect(definition.parameters.properties?.["target"]?.description).toContain("pdb:1cbs");
+    expect(definition.parameters.properties?.["target"]?.description).toContain("xray:1cbs");
     expect(definition.parameters.required).toEqual(["target"]);
     expect(definition.parameters.properties?.["title"]?.type).toBe("string");
 

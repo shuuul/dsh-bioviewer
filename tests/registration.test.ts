@@ -1298,6 +1298,9 @@ function makeKindStudio(seed: readonly KindObject[]): {
     loadEmdb: async () => {
       events.push("load:emdb");
     },
+    loadXrayDensity: async () => {
+      events.push("load:xray");
+    },
     getSnapshot: () => ({ objects: objects.map((object) => ({ ...object })) }),
     remove: async (id: string) => {
       events.push(`remove:${id}`);
@@ -1328,15 +1331,26 @@ describe("ADVERSARIAL (label, kind) replacement key", () => {
       if (format.kind === "markers" || format.kind === "trajectory") continue; // never reaches the bytes route
       const expected = format.kind === "volume" ? "volume" : "structure";
       const other = expected === "volume" ? "structure" : "volume";
-      const { studio, objects, events } = makeKindStudio([
-        { id: "right", label: "sample", kind: expected },
-        { id: "wrong", label: "sample", kind: other },
-      ]);
+      // Crystallography formats synthesize volumes under derived labels
+      // (`sample (2Fo-Fc)`, …), so those are the replacement keys.
+      const labels = format.id === "mtz" || format.id === "sfcif"
+        ? ["sample (2Fo-Fc)", "sample (Fo-Fc)", "sample (Anom)", "sample (Map)"]
+        : ["sample"];
+      const { studio, objects, events } = makeKindStudio(
+        labels.flatMap((label, index) => [
+          { id: `right-${index}`, label, kind: expected },
+          { id: `wrong-${index}`, label, kind: other },
+        ]),
+      );
       await loadIntoStudio(studio as never, bytesPayloadFor(format) as never);
       checked.push(`${format.id}:${expected}`);
-      expect(events).toContain("remove:right");
-      expect(events).not.toContain("remove:wrong");
-      expect(objects.map((object) => object.id)).toEqual(["wrong"]);
+      for (let index = 0; index < labels.length; index += 1) {
+        expect(events).toContain(`remove:right-${index}`);
+        expect(events).not.toContain(`remove:wrong-${index}`);
+      }
+      expect(objects.map((object) => object.id)).toEqual(
+        labels.map((_label, index) => `wrong-${index}`),
+      );
     }
     console.log(`[kind] bytes-route keys checked: ${checked.join(", ")}`);
     expect(checked.length).toBeGreaterThanOrEqual(9);

@@ -28,12 +28,16 @@ import type {
   MapModelMetricsResult,
   PredictionMetricsResult,
   SuperpositionResult,
+  TrajectoryAnalysisOptions,
+  TrajectoryAnalysisResult,
 } from "@molstudio/core";
 import {
   commandFailure,
   commandSuccess,
   MEASURE_REQUIREMENTS,
   parseCommand,
+  TRAJECTORY_ANALYSIS_MAX_FRAMES,
+  TRAJECTORY_ANALYSIS_MAX_PROFILE_POINTS,
   type AlignCommand,
   type CommandJson,
   type CommandPayload,
@@ -55,7 +59,7 @@ export const COMMAND_ROUTE = "bioviewer/command";
 export const RESULT_ROUTE = "bioviewer/result";
 
 /**
- * The slice of `MolStudio` 0.3.5 the executor drives.
+ * The slice of `MolStudio` 0.4 the executor drives.
  *
  * Every method is optional so the executor can report a studio that is too old
  * (or a test double without one method) instead of calling `undefined`. A real
@@ -80,6 +84,11 @@ export interface CommandStudio {
     mobileIds: readonly string[],
     options?: { method?: "tm-align" | "sequence" | "us-align" },
   ): Promise<SuperpositionResult[]>;
+  /** `MolStudio.analyzeTrajectory`: RMSD / Rg / RMSF for one loaded trajectory. */
+  analyzeTrajectory?(
+    objectId: string,
+    options?: TrajectoryAnalysisOptions,
+  ): Promise<TrajectoryAnalysisResult>;
   /** Present on a real `MolStudio`; used only for the atom counts in `bio_align`. */
   getAtoms?(objectId: string): { readonly count: number };
 }
@@ -162,7 +171,7 @@ function missingMethod(command: StudioCommand, method: string): CommandResult {
   return commandFailure(
     command.id,
     "unsupported",
-    `This MolStudio has no ${method}(); dsh-bioviewer needs @molstudio/core >= 0.3.5 for analysis.`,
+    `This MolStudio has no ${method}(); dsh-bioviewer needs @molstudio/core >= 0.4.0 for analysis.`,
   );
 }
 
@@ -267,6 +276,17 @@ async function executeMeasure(studio: CommandStudio, command: MeasureCommand): P
       if (evaluate === undefined) return missingMethod(command, "evaluatePredictionMetrics");
       const result = await evaluate.call(studio, resolved[0]!.object.id);
       values = predictionValues(result);
+      break;
+    }
+    case "trajectory": {
+      const analyze = studio.analyzeTrajectory;
+      if (analyze === undefined) return missingMethod(command, "analyzeTrajectory");
+      const result = await analyze.call(studio, resolved[0]!.object.id, {
+        refFrame: 0,
+        maxFrames: TRAJECTORY_ANALYSIS_MAX_FRAMES,
+        pairwise: false,
+      });
+      values = trajectoryValues(result);
       break;
     }
     default:
@@ -532,6 +552,64 @@ function predictionValues(result: PredictionMetricsResult): CommandPayload {
         },
     // `perResidue*` and `paeHeatmap` are deliberately omitted: they are large
     // typed arrays, meaningless as a JSON bulk, and the summary is the answer.
+  };
+}
+
+/** Plain number array from a typed array, keeping the engine's numbers intact. */
+function numberArray(values: ArrayLike<number>): number[] {
+  return Array.from(values, (value) => Number(value));
+}
+
+/**
+ * Project one trajectory analysis into bounded JSON.
+ *
+ * The frame curves (times / RMSD / Rg) are at most 200 points each. The
+ * per-residue RMSF profile is stride-sampled to at most 512 points so a large
+ * complex cannot exceed the command-result node budget; the overall mean and
+ * max stay exact, and the metadata reports whether sampling occurred.
+ */
+function trajectoryValues(result: TrajectoryAnalysisResult): CommandPayload {
+  const count = result.rmsf.length;
+  const stride = Math.max(1, Math.ceil(count / TRAJECTORY_ANALYSIS_MAX_PROFILE_POINTS));
+  let sum = 0;
+  let max = 0;
+  for (let index = 0; index < count; index += 1) {
+    const value = Number(result.rmsf[index] ?? 0);
+    sum += value;
+    if (value > max) max = value;
+  }
+  const points: CommandJson = [];
+  for (let index = 0; index < count; index += stride) {
+    const residue = result.residues[index];
+    points.push({
+      residueIndex: residue?.residueIndex ?? index,
+      chainId: residue?.chainId ?? "",
+      authSeqId: residue?.authSeqId ?? null,
+      compId: residue?.compId ?? "",
+      rmsf: Number(result.rmsf[index] ?? 0),
+    });
+  }
+  return {
+    framesAnalyzed: result.frameCount,
+    frameIndices: [...result.frameIndices],
+    traceAtomCount: result.atomCount,
+    timesPs: numberArray(result.timesPs),
+    rmsd: numberArray(result.rmsd),
+    rg: numberArray(result.rg),
+    rmsf: {
+      count,
+      mean: count === 0 ? 0 : sum / count,
+      max,
+      stride,
+      sampled: points.length < count,
+      points,
+    },
+    // Pairwise RMSD is a frameCount² matrix and is deliberately not requested:
+    // the curves and the RMSF profile are what a measurement call can carry.
+    pairwiseRmsd: result.pairwiseRmsd === null ? null : "omitted (request pairwise in the viewer)",
+    backend: result.backend,
+    adapterName: result.adapterName,
+    elapsedMs: result.elapsedMs,
   };
 }
 

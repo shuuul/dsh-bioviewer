@@ -21,6 +21,9 @@ const EXPECTED: Readonly<Record<string, { id: string; kind: BioKind; molstarForm
   mrc: { id: "ccp4", kind: "volume", molstarFormat: "ccp4" },
   map: { id: "ccp4", kind: "volume", molstarFormat: "ccp4" },
   ccp4: { id: "ccp4", kind: "volume", molstarFormat: "ccp4" },
+  mtz: { id: "mtz", kind: "volume", molstarFormat: "mtz" },
+  sfcif: { id: "sfcif", kind: "volume", molstarFormat: "sfcif" },
+  sf: { id: "sfcif", kind: "volume", molstarFormat: "sfcif" },
   sdf: { id: "sdf", kind: "molecule", molstarFormat: "sdf" },
   sd: { id: "sdf", kind: "molecule", molstarFormat: "sdf" },
   mol: { id: "mol", kind: "molecule", molstarFormat: "mol" },
@@ -56,8 +59,8 @@ const TRAJECTORY_FORMATS = new Set([
   "mol2",
 ]);
 
-/** `@molstudio/core` `VolumeFormat` ids. */
-const VOLUME_FORMATS = new Set(["ccp4", "dsn6", "cube", "dx", "dscif"]);
+/** `@molstudio/core` 0.4 `VolumeFormat` ids (mtz/sfcif are synthesized by its wasm engine). */
+const VOLUME_FORMATS = new Set(["ccp4", "dsn6", "cube", "dx", "dscif", "mtz", "sfcif"]);
 
 const UNKNOWN_NAMES = [
   "readme.md",
@@ -93,12 +96,12 @@ describe("BIO_EXTENSIONS", () => {
     expect([...BIO_EXTENSIONS]).toEqual(union);
   });
 
-  test("covers every contracted extension and holds exactly the 24 plain ones", () => {
+  test("covers every contracted extension and holds exactly the 27 plain ones", () => {
     for (const ext of Object.keys(EXPECTED)) {
       expect(BIO_EXTENSIONS).toContain(ext);
     }
     expect(new Set(BIO_EXTENSIONS)).toEqual(new Set(Object.keys(EXPECTED)));
-    expect(BIO_EXTENSIONS.length).toBe(24);
+    expect(BIO_EXTENSIONS.length).toBe(27);
   });
 
   test("has no gz entries: a `.gz` file's host-side extension is literally `gz`", () => {
@@ -214,6 +217,28 @@ describe("detectBioFile", () => {
     });
     expect(detectBioFile("map.MRC.Gz")?.gzip).toBe(true);
     expect(detectBioFile("map.MRC.Gz")?.format.id).toBe("ccp4");
+    expect(detectBioFile("reflections.SFCIF")?.format.id).toBe("sfcif");
+    expect(detectBioFile("reflections.MTZ.GZ")).toEqual({
+      format: expect.objectContaining({ id: "mtz" }),
+      gzip: true,
+      baseName: "reflections.MTZ",
+    });
+  });
+
+  test("recognizes structure-factor CIF named .sf.cif before the generic .cif route", () => {
+    expect(detectBioFile("1abc.sf.cif")).toEqual({
+      format: expect.objectContaining({ id: "sfcif", molstarFormat: "sfcif" }),
+      gzip: false,
+      baseName: "1abc.sf.cif",
+    });
+    expect(detectBioFile("runs/1abc.SF.CIF.gz")).toEqual({
+      format: expect.objectContaining({ id: "sfcif", molstarFormat: "sfcif" }),
+      gzip: true,
+      baseName: "1abc.SF.CIF",
+    });
+    // A plain mmCIF still resolves to the structure reader.
+    expect(detectBioFile("1abc.cif")?.format.id).toBe("mmcif");
+    expect(detectBioFile("notes.sf.cif.txt")).toBeUndefined();
   });
 
   test("gz variants set gzip:true and strip only the .gz from baseName", () => {

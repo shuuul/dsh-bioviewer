@@ -7,6 +7,7 @@ explicit acceptance evidence, or a handoff. Specs record execution, not permanen
 
 | Spec | Status | Outcome |
 | --- | --- | --- |
+
 ## Archived specs
 
 | Spec | Completed | Outcome |
@@ -23,6 +24,7 @@ explicit acceptance evidence, or a handoff. Specs record execution, not permanen
 | [010 — Upstream bump: MolStudio 0.3.5, sidebar 0.33.0, DSH 0.2.2-rc.5](archive/010-dsh-022-rc5-molstudio-035.md) | 2026-12-08 | Bump the three upstreams; embed and wire all four MolStudio wasm engines (client 6.8 MiB). |
 | [011 — Agent analysis tools: measure and align on the live studio](archive/011-agent-analysis-tools.md) | 2026-12-08 | `bio_measure` / `bio_align` round trip into the live studio; geometry and q-score returned live, and two silent transport bugs were pinned on the way. |
 | [012 — Native MolStudio tabs: one workspace surface in the sidebar](archive/012-native-molstudio-tabs.md) | 2026-12-08 | One sidebar tab hosting `StudioWorkspace`; two opens became two MolStudio tabs beside the seeded one, which was replaced. |
+| [013 — Upstream bump: MolStudio 0.4.0 crystallography and trajectory analysis](archive/013-molstudio-040-crystallography-trajectory.md) | 2026-12-21 | MolStudio 0.4.0 deps and five embedded engines; MTZ/SF-CIF/X-ray loading, `bio_measure` trajectory metric, docs sync, throwaway host verified; 494 tests pass. |
 
 ## Lifecycle and ownership
 
