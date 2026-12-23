@@ -5,8 +5,8 @@
  * a single classic script with no sibling assets to fetch, so the file is
  * embedded as a data URL.
  *
- * `icon-tab.svg` is the MolStudio mark (`docs/logo/icon-transparent.svg` in the
- * MIT-licensed molstudio repository), which is the surface this plugin actually
+ * `icon-tab.svg` is the MolStudio mark (`docs/logo/icon-transparent.svg` from
+ * MolStudio), which is the surface this plugin actually
  * renders — the plugin's own artwork is a detailed 1024 px illustration that
  * turns into a speck at the 16-24 px a tab draws, while this one is built for
  * that size.

@@ -86,3 +86,28 @@ is furnished to do so, subject to the following conditions:
    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
    TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE WORK
    OR THE USE OR OTHER DEALINGS IN THE WORK.
+
+4. SCOPE — BUNDLED PROPRIETARY MOLSTUDIO RUNTIME AND ACADEMIC PLUGINS.
+   The MITNC-1.0 terms above govern only the dsh-bioviewer host and client
+   integration source code authored in this repository. They do NOT grant any
+   open-source, redistribution, modification, or reverse-engineering rights to
+   the compiled MolStudio runtime or academic compute plugins bundled in
+   published artifacts:
+
+   (a) MolStudio (`@molstudio/core`, `@molstudio/react`): Proprietary,
+       closed-source software governed by the MolStudio Academic and
+       Non-Profit Software License (`LicenseRef-MolStudio-Academic-NonCommercial`).
+       Free for accredited academic and non-profit research only; commercial
+       use requires a separate written license. Modifying, adapting,
+       decompiling, disassembling, reverse engineering, or standalone
+       redistribution of the bundled MolStudio code or WebAssembly modules is
+       strictly prohibited.
+
+   (b) FlashVESPER (`@molstudio/flashvesper`): Governed by the Purdue
+       University Academic and Non-Profit Research License (Kihara Lab).
+       Commercial use is strictly prohibited without separate authorization
+       from Purdue University / Kihara Lab.
+
+   (c) DAQ Cryo-EM Validation: Pretrained DAQ weights are never bundled; when
+       downloaded on demand or imported by the user, they remain subject to
+       Kihara Lab's upstream DAQ license.

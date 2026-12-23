@@ -31,7 +31,7 @@ viewer as the [BioViewer VS Code extension](https://github.com/shuuul/bioviewer)
   and closing the workspace releases all of them
 - Metrics (Q-score / map-model CC / DockQ / half-map FSC / pLDDT), Align
   (TM-align and US-align), Fit map (FlashVESPER on WebGPU or the CPU pool) and
-  trajectory analysis work out of the box; five wasm engines ship inside the
+  trajectory analysis, and optional DAQ cryo-EM validation work out of the box; six wasm engines ship inside the
   plugin, so they work offline
 - The playback bar supports timestamps, frame stepping, loop modes and range
   trimming; the inspector plots RMSD / Rg / RMSF curves and can also compute a
@@ -228,3 +228,15 @@ The license is based on MIT and excludes Anthropic PBC and its affiliates
 terms and definitions of an Excluded Party are in [LICENSE](LICENSE) (text from
 [OpenAgents' MITNC-1.0](https://github.com/OpenAgentsInc/openagents/blob/main/LICENSE));
 redistributions and derivative works must retain that exclusion.
+
+> **Bundled runtime notice**: MITNC-1.0 applies only to the `dsh-bioviewer` host
+> and client integration source code in this repository. Published builds bundle
+> compiled `@molstudio/core` and `@molstudio/react` artifacts, which are
+> **proprietary, closed-source software** under the MolStudio Academic and
+> Non-Profit Software License (free for accredited academic and non-profit
+> research only; modifying, decompiling, disassembling, reverse engineering, or
+> commercial use without a separate written license is strictly prohibited).
+> Bundled `@molstudio/flashvesper` is governed by the **Purdue University
+> Academic and Non-Profit Research License** (Kihara Lab; commercial use
+> prohibited without authorization). Optional DAQ weights are never bundled and
+> remain subject to Kihara Lab's upstream license when downloaded on demand.

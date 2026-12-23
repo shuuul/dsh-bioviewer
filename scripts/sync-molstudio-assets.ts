@@ -1,18 +1,18 @@
 #!/usr/bin/env bun
 /**
  * Regenerates `src/client/generated/molstudio-assets.ts` from the installed
- * `@molstudio/core`.
+ * `@molstudio/core` and `@molstudio/flashvesper`.
  *
- * Why this exists: `@molstudio/core` ships five WebAssembly engines — the
- * surface/isosurface kernel (0.1.6+), the metrics, trajectory and former
- * vesper/now FlashVESPER kernels added in 0.2/0.3, and the crystallography
- * kernel added in 0.4 — and every one of them resolves its wasm module and
- * its worker from `import.meta.url`:
+ * Why this exists: MolStudio 0.6 ships six WebAssembly engines — five inside
+ * `@molstudio/core` (surface, metrics, trajectory, crystallography, and DAQ)
+ * plus FlashVESPER extracted into `@molstudio/flashvesper` — and every one of
+ * them resolves its wasm module and its worker(s) from `import.meta.url`:
  *
- * - `dist/compute/wasm-core.js` / `metrics-wasm.js` / `trajectory-wasm.js` /
- *   `flashvesper-wasm.js` / `crystallography-wasm.js`:
+ * - `@molstudio/core/dist/compute/{wasm-core,metrics-wasm,trajectory-wasm,crystallography-wasm,daq-wasm}.js`:
  *   `new URL("../assets/molstudio-*.wasm", import.meta.url)`
- * - `dist/compute/*-engine.js`: `new Worker(new URL("./*-worker.js", import.meta.url), { type: "module" })`
+ * - `@molstudio/flashvesper/dist/flashvesper-wasm.js`:
+ *   `new URL("./assets/molstudio-flashvesper.wasm", import.meta.url)`
+ * - `*-engine.js`: `new Worker(new URL("./*-worker.js", import.meta.url), { type: "module" })`
  *
  * Our client half is a single classic script served from
  * `/plugins/<id>/client.js` with no sibling asset route, and Bun rewrites
@@ -23,13 +23,8 @@
  * blob-URL source keeps the plugin self-contained: nothing is fetched from the
  * host at runtime.
  *
- * `<Studio>` exposes the engines from its toolbar (align/fit/metrics panels),
- * and 0.4's crystallography loaders route their reflection synthesis through
- * the fifth kernel, so leaving any of them pointed at a dead default would
- * advertise a feature that cannot work.
- *
- * The assets are pinned to the installed package; the generated module records
- * their digests and `tests/wasm-asset.test.ts` fails when the package moves
+ * The assets are pinned to the installed packages; the generated module records
+ * their digests and `tests/wasm-asset.test.ts` fails when a package moves
  * without this script being re-run.
  *
  * Usage: `bun run sync:molstudio-assets`
@@ -42,9 +37,9 @@ import { INERT_MODULE_URL } from "./inert-module-url";
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const outputFile = join(repoRoot, "src/client/generated/molstudio-assets.ts");
 
-/** The module entry `@molstudio/core` resolves to, then its package root. */
-function coreRoot(): string {
-  const entry = Bun.resolveSync("@molstudio/core", repoRoot);
+/** Resolves a package's root directory from its main entry point (`dist/index.js`). */
+function packageRoot(pkgName: string): string {
+  const entry = Bun.resolveSync(pkgName, repoRoot);
   return dirname(dirname(entry));
 }
 
@@ -52,13 +47,19 @@ function sha256(bytes: Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 }
 
-/** One engine: its wasm module and the worker sources that drive it. */
+type EnginePackage = "core" | "flashvesper";
+
+/** One engine: its package, wasm module, and the worker sources that drive it. */
 interface EngineSpec {
   /** Key in the generated `MOLSTUDIO_ENGINES` object. */
   readonly key: string;
+  /** Source package (`@molstudio/core` or `@molstudio/flashvesper`). */
+  readonly pkg: EnginePackage;
+  /** Directory under the package root containing worker & wasm-client scripts. */
+  readonly scriptDir: string;
   /** Wasm module under `dist/assets`. */
   readonly wasm: string;
-  /** Worker entry under `dist/compute`; imported modules are bundled into it. */
+  /** Worker entry under `scriptDir`; imported modules are bundled into it. */
   readonly worker: string;
   /** The module the worker imports, hashed so a stale bundle is detectable. */
   readonly module: string;
@@ -69,24 +70,32 @@ interface EngineSpec {
 const ENGINES: readonly EngineSpec[] = [
   {
     key: "surface",
+    pkg: "core",
+    scriptDir: "dist/compute",
     wasm: "molstudio-wasm-engine.wasm",
     worker: "worker.js",
     module: "wasm-core.js",
   },
   {
     key: "metrics",
+    pkg: "core",
+    scriptDir: "dist/compute",
     wasm: "molstudio-metrics.wasm",
     worker: "metrics-worker.js",
     module: "metrics-wasm.js",
   },
   {
     key: "trajectory",
+    pkg: "core",
+    scriptDir: "dist/compute",
     wasm: "molstudio-trajectory.wasm",
     worker: "trajectory-worker.js",
     module: "trajectory-wasm.js",
   },
   {
     key: "flashvesper",
+    pkg: "flashvesper",
+    scriptDir: "dist",
     wasm: "molstudio-flashvesper.wasm",
     worker: "flashvesper-worker.js",
     module: "flashvesper-wasm.js",
@@ -94,9 +103,19 @@ const ENGINES: readonly EngineSpec[] = [
   },
   {
     key: "crystallography",
+    pkg: "core",
+    scriptDir: "dist/compute",
     wasm: "molstudio-crystallography.wasm",
     worker: "crystallography-worker.js",
     module: "crystallography-wasm.js",
+  },
+  {
+    key: "daq",
+    pkg: "core",
+    scriptDir: "dist/compute",
+    wasm: "molstudio-daq.wasm",
+    worker: "daq-cpu-worker.js",
+    module: "daq-wasm.js",
   },
 ];
 
@@ -106,9 +125,9 @@ const ENGINES: readonly EngineSpec[] = [
  * A worker runs from a blob URL in the page, so a module worker would need its
  * `./*-wasm.js` import resolved; the IIFE form inlines it. `import.meta` is a
  * syntax error in a classic script, and Bun only folds it away for some of the
- * upstream workers (FlashVESPER's keeps `new URL("../assets/…", import.meta.url)`),
- * so it is rewritten to the same inert URL the client bundle defines. Those
- * defaults are dead code either way: every engine is handed its wasm explicitly.
+ * upstream workers, so it is rewritten to the same inert URL the client bundle
+ * defines. Those defaults are dead code either way: every engine is handed its
+ * wasm explicitly.
  */
 async function bundleWorker(entry: string): Promise<string> {
   const result = await Bun.build({
@@ -132,8 +151,14 @@ async function bundleWorker(entry: string): Promise<string> {
   return source;
 }
 
-const root = coreRoot();
-const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string };
+const roots: Record<EnginePackage, string> = {
+  core: packageRoot("@molstudio/core"),
+  flashvesper: packageRoot("@molstudio/flashvesper"),
+};
+const [coreManifest, flashvesperManifest] = await Promise.all([
+  readFile(join(roots.core, "package.json"), "utf8").then((s) => JSON.parse(s) as { version: string }),
+  readFile(join(roots.flashvesper, "package.json"), "utf8").then((s) => JSON.parse(s) as { version: string }),
+]);
 
 interface GeneratedEngine {
   key: string;
@@ -156,9 +181,10 @@ interface GeneratedEngine {
 
 const generated: GeneratedEngine[] = [];
 for (const spec of ENGINES) {
-  const wasmPath = join(root, "dist/assets", spec.wasm);
-  const workerPath = join(root, "dist/compute", spec.worker);
-  const modulePath = join(root, "dist/compute", spec.module);
+  const pkgRoot = roots[spec.pkg];
+  const wasmPath = join(pkgRoot, "dist/assets", spec.wasm);
+  const workerPath = join(pkgRoot, spec.scriptDir, spec.worker);
+  const modulePath = join(pkgRoot, spec.scriptDir, spec.module);
   const [wasmBytes, moduleSource, workerBytes] = await Promise.all([
     readFile(wasmPath),
     readFile(modulePath),
@@ -167,8 +193,8 @@ for (const spec of ENGINES) {
   const workerSource = await bundleWorker(workerPath);
   const extraWorkers = await Promise.all(
     (spec.extraWorkers ?? []).map(async (extra) => {
-      const extraPath = join(root, "dist/compute", extra.worker);
-      const extraModulePath = join(root, "dist/compute", extra.module);
+      const extraPath = join(pkgRoot, spec.scriptDir, extra.worker);
+      const extraModulePath = join(pkgRoot, spec.scriptDir, extra.module);
       const [extraBytes, extraModule] = await Promise.all([readFile(extraPath), readFile(extraModulePath)]);
       return {
         key: extra.key,
@@ -219,8 +245,8 @@ const sourceHeader = generated
       .map((extra) => ` *         ${extra.workerRel} + ${extra.moduleRel} (${extra.key})`)
       .join("\n");
     return (
-      ` * ${engine.key.padEnd(10)} ${engine.wasmRel} (${engine.wasmBytes.byteLength} bytes)\n` +
-      ` *            ${engine.workerRel} + ${engine.moduleRel}${extras === "" ? "" : `\n${extras}`}`
+      ` * ${engine.key.padEnd(15)} ${engine.wasmRel} (${engine.wasmBytes.byteLength} bytes)\n` +
+      ` *                 ${engine.workerRel} + ${engine.moduleRel}${extras === "" ? "" : `\n${extras}`}`
     );
   })
   .join("\n");
@@ -228,17 +254,20 @@ const sourceHeader = generated
 const output = `/**
  * Generated by \`bun run sync:molstudio-assets\` — do not edit by hand.
  *
- * Ships @molstudio/core's WebAssembly engines inside this plugin's single
+ * Ships MolStudio's WebAssembly engines inside this plugin's single
  * classic-script client bundle, because the packaged defaults resolve their
  * wasm/worker URLs from \`import.meta.url\` and the DSH shell serves no sibling
  * assets (see the sync script's header and AGENTS.md).
  *
- * Source: @molstudio/core@${manifest.version}
+ * Source: @molstudio/core@${coreManifest.version}, @molstudio/flashvesper@${flashvesperManifest.version}
 ${sourceHeader}
  */
 
 /** Installed \`@molstudio/core\` version these assets were extracted from. */
-export const MOLSTUDIO_CORE_VERSION = ${JSON.stringify(manifest.version)};
+export const MOLSTUDIO_CORE_VERSION = ${JSON.stringify(coreManifest.version)};
+
+/** Installed \`@molstudio/flashvesper\` version these assets were extracted from. */
+export const MOLSTUDIO_FLASHVESPER_VERSION = ${JSON.stringify(flashvesperManifest.version)};
 
 /** One embedded engine: wasm module plus the worker source(s) that drive it. */
 export interface MolStudioEngineAsset {
@@ -276,4 +305,6 @@ await writeFile(outputFile, output);
 const summary = generated
   .map((engine) => `${engine.key} ${engine.wasmBytes.byteLength} B`)
   .join(", ");
-console.log(`wrote ${relative(repoRoot, outputFile)}: @molstudio/core@${manifest.version}, ${summary}`);
+console.log(
+  `wrote ${relative(repoRoot, outputFile)}: @molstudio/core@${coreManifest.version}, @molstudio/flashvesper@${flashvesperManifest.version}, ${summary}`,
+);

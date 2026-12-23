@@ -120,3 +120,5 @@ bun run verify:fast
 [**MIT + NO CLAUDE License (MITNC-1.0)**](LICENSE)（SPDX：`LicenseRef-MITNC-1.0`）。
 
 许可证基于 MIT，并在第 2 节排除 Anthropic PBC 及其关联方（包括 Claude、Claude Code 等系统）。完整条款与例外定义见 [LICENSE](LICENSE)（文本取自 [OpenAgents 的 MITNC-1.0](https://github.com/OpenAgentsInc/openagents/blob/main/LICENSE)）；再分发或衍生作品必须保留该排除条款。
+
+> **内置运行时许可说明**：MITNC-1.0 仅适用于本仓库的宿主与客户端胶水源码。打包产物中内置的 `@molstudio/core` 与 `@molstudio/react` 属于**闭源专有软件**（MolStudio Academic and Non-Profit Software License），仅限高校及非营利科研机构免费使用，**禁止修改、反编译、反汇编、逆向工程或未经授权的商业使用与再分发**。内置的 `@molstudio/flashvesper` 遵循 **Purdue University Academic and Non-Profit Research License**（Kihara Lab，禁止未经授权的商业使用）；可选 DAQ 评估权重不随包内置，按需下载后遵循 Kihara Lab 上游协议。

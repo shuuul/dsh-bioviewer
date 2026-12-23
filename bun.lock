@@ -14,8 +14,9 @@
         "@deepseek-ai/dsh-session": "^0.3.0-rc.4",
         "@deepseek-ai/dsh-tools": "^0.3.0-rc.4",
         "@deepseek-ai/dsh-working-directory": "^0.3.0-rc.4",
-        "@molstudio/core": "^0.4.0",
-        "@molstudio/react": "^0.4.0",
+        "@molstudio/core": "^0.6.0",
+        "@molstudio/flashvesper": "^0.6.0",
+        "@molstudio/react": "^0.6.0",
         "@types/bun": "^1.5.0",
         "@types/react": "~19.3.4",
         "@types/react-dom": "~19.3.0",
@@ -178,9 +179,11 @@
 
     "@js-temporal/polyfill": ["@js-temporal/polyfill@0.5.1", "", { "dependencies": { "jsbi": "^4.3.0" } }, "sha512-hloP58zRVCRSpgDxmqCWJNlizAlUgJFqG2ypq79DCvyv9tHjRYMDOcPFjzfl/A1/YxDvRCZz8wvZvmapQnKwFQ=="],
 
-    "@molstudio/core": ["@molstudio/core@0.4.0", "", { "peerDependencies": { "molstar": "^5.13.1" } }, "sha512-VswkyLYgTaOa9h2XthjQSvP45yJ8SbGa207Q1ebUTeSnhajc/8AjtUiOoVGCSUwEQNYv5zeKR2b78U9BuRj9cw=="],
+    "@molstudio/core": ["@molstudio/core@0.6.0", "", { "peerDependencies": { "molstar": "^5.13.1" } }, "sha512-P3c7+4yCECQsJ/PJH5G3DO6TqOUiXi5F58QEnTBHedydKI9mh91LBNe/vrjfE4tzDt9TTfD7KhZfA7Q0hjU4hw=="],
 
-    "@molstudio/react": ["@molstudio/react@0.4.0", "", { "dependencies": { "@molstudio/core": "^0.4.0" }, "peerDependencies": { "molstar": "^5.13.1", "react": "^19.0.0", "react-dom": "^19.0.0" } }, "sha512-xEHfcgpxnlj9XRGW7HpIuyFXZgRh1vkJmU9IMTYAPj1WcIn9sitRId1TNvF0jTJc8vDn1IkrQnjKbg3cnAk77w=="],
+    "@molstudio/flashvesper": ["@molstudio/flashvesper@0.6.0", "", { "peerDependencies": { "@molstudio/core": "^0.6.0" }, "optionalPeers": ["@molstudio/core"] }, "sha512-Gif10Xs2ZEDAnVMw2VjLe1nKtY/gryEerxi3db5GE0pd263/ucn0BTjgX75JvHBNfPkP155bT9193OS18pnzWA=="],
+
+    "@molstudio/react": ["@molstudio/react@0.6.0", "", { "dependencies": { "@molstudio/core": "^0.6.0" }, "peerDependencies": { "molstar": "^5.13.1", "react": "^19.0.0", "react-dom": "^19.0.0" } }, "sha512-q3Mdgne64rKkWs0gnjWvfGGRZuFjuPmwWWGS2McQZ6GSbf0Jm1v4LTGdqEydUvBtYKzadiwKtTPf2760uYLj5Q=="],
 
     "@oxlint/binding-android-arm-eabi": ["@oxlint/binding-android-arm-eabi@1.98.0", "", { "os": "android", "cpu": "arm" }, "sha512-Zwg7fBmib5IeNHHP1GeJg8jnuAdANJP4d2qLsVYzGXhhxgrm71xaxqhrpbhgaSGWblAqJ4/GOdTgjWRBKxM8Tw=="],
 

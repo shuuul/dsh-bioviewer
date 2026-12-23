@@ -1,7 +1,7 @@
 /**
  * The wasm engines are embedded in this plugin's client bundle, so their bytes
- * are a *copy* of the installed `@molstudio/core` — and a copy can go stale.
- * `bun run sync:molstudio-assets` regenerates
+ * are a *copy* of the installed `@molstudio/core` and `@molstudio/flashvesper`
+ * — and a copy can go stale. `bun run sync:molstudio-assets` regenerates
  * `src/client/generated/molstudio-assets.ts`; this file fails the gate when a
  * dependency bump lands without it, and proves each embedded module is a real
  * engine rather than a truncated asset.
@@ -10,15 +10,22 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { MOLSTUDIO_CORE_VERSION, MOLSTUDIO_ENGINES } from "../src/client/generated/molstudio-assets";
+import {
+  MOLSTUDIO_CORE_VERSION,
+  MOLSTUDIO_ENGINES,
+  MOLSTUDIO_FLASHVESPER_VERSION,
+} from "../src/client/generated/molstudio-assets";
 import {
   CRYSTALLOGRAPHY_WASM_URL,
+  DAQ_WASM_URL,
+  FLASHVESPER_BACKEND,
   FLASHVESPER_WASM_URL,
   METRICS_WASM_URL,
   STUDIO_OPTIONS,
   SURFACE_WASM_URL,
   TRAJECTORY_WASM_URL,
   makeCrystallographyWorker,
+  makeDaqCpuWorker,
   makeFlashVesperCpuWorker,
   makeFlashVesperWorker,
   makeMetricsWorker,
@@ -28,33 +35,63 @@ import {
 
 const root = join(import.meta.dir, "..");
 const coreDist = join(root, "node_modules/@molstudio/core/dist");
+const flashvesperDist = join(root, "node_modules/@molstudio/flashvesper/dist");
 const DATA_URL_PREFIX = "data:application/wasm;base64,";
 const sha256 = (bytes: Uint8Array): string => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 
 const SYNC_HINT = "Rerun `bun run sync:molstudio-assets`; see scripts/sync-molstudio-assets.ts.";
 
 /**
- * Upstream file names per engine. They are read from the installed package, so
+ * Upstream file names per engine. They are read from the installed packages, so
  * a rename upstream fails this file instead of silently checking nothing.
  */
 const ENGINE_FILES = {
-  surface: { wasm: "molstudio-wasm-engine.wasm", worker: "worker.js", module: "wasm-core.js" },
-  metrics: { wasm: "molstudio-metrics.wasm", worker: "metrics-worker.js", module: "metrics-wasm.js" },
-  trajectory: { wasm: "molstudio-trajectory.wasm", worker: "trajectory-worker.js", module: "trajectory-wasm.js" },
+  surface: {
+    dist: coreDist,
+    scriptSubdir: "compute",
+    wasm: "molstudio-wasm-engine.wasm",
+    worker: "worker.js",
+    module: "wasm-core.js",
+  },
+  metrics: {
+    dist: coreDist,
+    scriptSubdir: "compute",
+    wasm: "molstudio-metrics.wasm",
+    worker: "metrics-worker.js",
+    module: "metrics-wasm.js",
+  },
+  trajectory: {
+    dist: coreDist,
+    scriptSubdir: "compute",
+    wasm: "molstudio-trajectory.wasm",
+    worker: "trajectory-worker.js",
+    module: "trajectory-wasm.js",
+  },
   flashvesper: {
+    dist: flashvesperDist,
+    scriptSubdir: "",
     wasm: "molstudio-flashvesper.wasm",
     worker: "flashvesper-worker.js",
     module: "flashvesper-wasm.js",
   },
   crystallography: {
+    dist: coreDist,
+    scriptSubdir: "compute",
     wasm: "molstudio-crystallography.wasm",
     worker: "crystallography-worker.js",
     module: "crystallography-wasm.js",
   },
+  daq: {
+    dist: coreDist,
+    scriptSubdir: "compute",
+    wasm: "molstudio-daq.wasm",
+    worker: "daq-cpu-worker.js",
+    module: "daq-wasm.js",
+  },
 } as const;
 
 /**
- * A few ABI exports per engine. 0.3.5's surface module also carries the US-align
+ * A few ABI exports per engine. The surface module also carries the US-align
  * (`sp_*`/`us_*`) kernels, which is why superposition needs no second wasm.
  */
 const ENGINE_ABI = {
@@ -92,16 +129,28 @@ const ENGINE_ABI = {
     "cryst_refl_compute_map",
     "cryst_map_data_ptr",
   ],
+  daq: [
+    "daq_abi_version",
+    "daq_load_weights",
+    "daq_prepare_volume",
+    "daq_infer_cpu",
+    "daq_wgsl_shader",
+  ],
 } as const;
 
 describe("embedded MolStudio engine assets", () => {
-  test("the copies match the installed @molstudio/core (rerun the sync script on a bump)", () => {
-    const pkg = JSON.parse(readFileSync(join(root, "node_modules/@molstudio/core/package.json"), "utf8")) as {
+  test("the copies match the installed @molstudio/core and @molstudio/flashvesper (rerun sync on a bump)", () => {
+    const corePkg = JSON.parse(readFileSync(join(root, "node_modules/@molstudio/core/package.json"), "utf8")) as {
       version: string;
     };
-    expect(pkg.version, SYNC_HINT).toBe(MOLSTUDIO_CORE_VERSION);
+    const fvPkg = JSON.parse(
+      readFileSync(join(root, "node_modules/@molstudio/flashvesper/package.json"), "utf8"),
+    ) as { version: string };
+    expect(corePkg.version, SYNC_HINT).toBe(MOLSTUDIO_CORE_VERSION);
+    expect(fvPkg.version, SYNC_HINT).toBe(MOLSTUDIO_FLASHVESPER_VERSION);
     expect(Object.keys(MOLSTUDIO_ENGINES).sort()).toEqual([
       "crystallography",
+      "daq",
       "flashvesper",
       "metrics",
       "surface",
@@ -110,11 +159,15 @@ describe("embedded MolStudio engine assets", () => {
 
     for (const [key, asset] of Object.entries(MOLSTUDIO_ENGINES)) {
       const files = ENGINE_FILES[key as keyof typeof ENGINE_FILES];
-      const installedWasm = readFileSync(join(coreDist, "assets", files.wasm));
+      const installedWasm = readFileSync(join(files.dist, "assets", files.wasm));
       expect(installedWasm.byteLength, SYNC_HINT).toBe(asset.wasmBytes);
       expect(sha256(installedWasm), SYNC_HINT).toBe(asset.wasmSha256);
-      expect(sha256(readFileSync(join(coreDist, "compute", files.worker))), SYNC_HINT).toBe(asset.workerSha256);
-      expect(sha256(readFileSync(join(coreDist, "compute", files.module))), SYNC_HINT).toBe(asset.moduleSha256);
+      expect(sha256(readFileSync(join(files.dist, files.scriptSubdir, files.worker))), SYNC_HINT).toBe(
+        asset.workerSha256,
+      );
+      expect(sha256(readFileSync(join(files.dist, files.scriptSubdir, files.module))), SYNC_HINT).toBe(
+        asset.moduleSha256,
+      );
       console.log(`[wasm] ${key}: ${asset.wasmBytes} B module, ${asset.workerSource.length} B worker source`);
     }
 
@@ -123,13 +176,13 @@ describe("embedded MolStudio engine assets", () => {
     expect(flashvesper.cpuWorkerSource, SYNC_HINT).toBeDefined();
     expect(flashvesper.cpuWorkerSha256, SYNC_HINT).toBeDefined();
     expect(flashvesper.cpuWorkerModuleSha256, SYNC_HINT).toBeDefined();
-    const cpuWorker = readFileSync(join(coreDist, "compute/flashvesper-cpu-worker.js"));
+    const cpuWorker = readFileSync(join(flashvesperDist, "flashvesper-cpu-worker.js"));
     expect(sha256(cpuWorker), SYNC_HINT).toBe(flashvesper.cpuWorkerSha256 as string);
-    expect(sha256(readFileSync(join(coreDist, "compute/flashvesper-wasm.js"))), SYNC_HINT).toBe(
+    expect(sha256(readFileSync(join(flashvesperDist, "flashvesper-wasm.js"))), SYNC_HINT).toBe(
       flashvesper.cpuWorkerModuleSha256 as string,
     );
     expect((flashvesper.cpuWorkerSource as string).length).toBeGreaterThan(0);
-    for (const key of ["surface", "metrics", "trajectory", "crystallography"] as const) {
+    for (const key of ["surface", "metrics", "trajectory", "crystallography", "daq"] as const) {
       expect(MOLSTUDIO_ENGINES[key].cpuWorkerSource, key).toBeUndefined();
     }
   });
@@ -141,6 +194,7 @@ describe("embedded MolStudio engine assets", () => {
       trajectory: TRAJECTORY_WASM_URL,
       flashvesper: FLASHVESPER_WASM_URL,
       crystallography: CRYSTALLOGRAPHY_WASM_URL,
+      daq: DAQ_WASM_URL,
     } as const;
     for (const [key, url] of Object.entries(urls)) {
       expect(url.startsWith(DATA_URL_PREFIX), key).toBe(true);
@@ -175,6 +229,7 @@ describe("embedded MolStudio engine assets", () => {
       flashvesper: makeFlashVesperWorker,
       "flashvesper-cpu": makeFlashVesperCpuWorker,
       crystallography: makeCrystallographyWorker,
+      "daq-cpu": makeDaqCpuWorker,
     } as const;
     const sources: Record<string, string> = {
       surface: MOLSTUDIO_ENGINES.surface.workerSource,
@@ -183,13 +238,14 @@ describe("embedded MolStudio engine assets", () => {
       flashvesper: MOLSTUDIO_ENGINES.flashvesper.workerSource,
       "flashvesper-cpu": MOLSTUDIO_ENGINES.flashvesper.cpuWorkerSource ?? "",
       crystallography: MOLSTUDIO_ENGINES.crystallography.workerSource,
+      "daq-cpu": MOLSTUDIO_ENGINES.daq.workerSource,
     };
     for (const [key, source] of Object.entries(sources)) {
       // The worker runs from a blob URL as a classic script: module syntax or an
       // `import.meta` reference would fail in the worker before it can post `ready`.
       expect(() => new Function(source), key).not.toThrow();
       expect(source.includes("import.meta"), key).toBe(false);
-      expect(source).toContain("self.onmessage");
+      expect(source.includes(".onmessage"), key).toBe(true);
       expect(key in workers).toBe(true);
     }
   });
@@ -212,12 +268,16 @@ describe("embedded MolStudio engine assets", () => {
     for (const marker of ['"fit"', '"simulate"']) {
       expect(MOLSTUDIO_ENGINES.flashvesper.workerSource).toContain(marker);
     }
+    for (const marker of [".onmessage", '"init"', '"infer"', '"ready"']) {
+      expect(MOLSTUDIO_ENGINES.daq.workerSource).toContain(marker);
+    }
   });
 
-  test("<Studio> receives exactly the five engine options", () => {
+  test("<Studio> receives all six engine options and shared FlashVESPER backend", () => {
     expect(Object.keys(STUDIO_OPTIONS).sort()).toEqual([
+      "computeBackend",
       "crystallographyEngine",
-      "flashVesperEngine",
+      "daqEngine",
       "metricsEngine",
       "surfaceEngine",
       "trajectoryEngine",
@@ -228,18 +288,29 @@ describe("embedded MolStudio engine assets", () => {
     expect(STUDIO_OPTIONS.metricsEngine?.makeWorker).toBe(makeMetricsWorker);
     expect(STUDIO_OPTIONS.trajectoryEngine?.wasmUrl).toBe(TRAJECTORY_WASM_URL);
     expect(STUDIO_OPTIONS.trajectoryEngine?.makeWorker).toBe(makeTrajectoryWorker);
-    expect(STUDIO_OPTIONS.flashVesperEngine?.wasmUrl).toBe(FLASHVESPER_WASM_URL);
-    expect(STUDIO_OPTIONS.flashVesperEngine?.makeWorker).toBe(makeFlashVesperWorker);
-    expect(STUDIO_OPTIONS.flashVesperEngine?.makeCpuWorker).toBe(makeFlashVesperCpuWorker);
     expect(STUDIO_OPTIONS.crystallographyEngine?.wasmUrl).toBe(CRYSTALLOGRAPHY_WASM_URL);
     expect(STUDIO_OPTIONS.crystallographyEngine?.makeWorker).toBe(makeCrystallographyWorker);
+    expect(STUDIO_OPTIONS.daqEngine?.wasmUrl).toBe(DAQ_WASM_URL);
+    expect(STUDIO_OPTIONS.daqEngine?.makeCpuWorker).toBe(makeDaqCpuWorker);
+    expect(STUDIO_OPTIONS.computeBackend).toBe(FLASHVESPER_BACKEND);
+    expect(typeof STUDIO_OPTIONS.computeBackend?.simulateMap).toBe("function");
+    expect(typeof STUDIO_OPTIONS.computeBackend?.fitToMap).toBe("function");
+    // Shared singleton backend must not be disposed when one tab closes.
+    expect(STUDIO_OPTIONS.computeBackend?.dispose).toBeUndefined();
 
     // The packaged workerUrl/cpuWorkerUrl defaults are the broken import.meta.url
     // path; leaving preferMainThread unset is what lets the worker tier be tried first.
-    for (const assets of Object.values(STUDIO_OPTIONS)) {
+    for (const assets of [
+      STUDIO_OPTIONS.surfaceEngine,
+      STUDIO_OPTIONS.metricsEngine,
+      STUDIO_OPTIONS.trajectoryEngine,
+      STUDIO_OPTIONS.crystallographyEngine,
+    ]) {
       expect(assets?.workerUrl).toBeUndefined();
       expect(assets?.preferMainThread).toBeUndefined();
     }
+    expect(STUDIO_OPTIONS.daqEngine?.cpuWorkerUrl).toBeUndefined();
+    expect(STUDIO_OPTIONS.daqEngine?.preferMainThread).toBeUndefined();
   });
 
   test("every worker factory throws (for the main-thread fallback) when the platform cannot make one", () => {
@@ -253,6 +324,7 @@ describe("embedded MolStudio engine assets", () => {
       makeFlashVesperWorker,
       makeFlashVesperCpuWorker,
       makeCrystallographyWorker,
+      makeDaqCpuWorker,
     ];
     try {
       target.Worker = undefined;
