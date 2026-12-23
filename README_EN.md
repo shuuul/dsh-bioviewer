@@ -225,8 +225,8 @@ bun run verify:fast
 
 The license is based on MIT and excludes Anthropic PBC and its affiliates
 (including Claude, Claude Code and related systems) under Section 2. The full
-terms and definitions of an Excluded Party are in [LICENSE](LICENSE) (text from
-[OpenAgents' MITNC-1.0](https://github.com/OpenAgentsInc/openagents/blob/main/LICENSE));
+terms and definitions of an Excluded Party are in [LICENSE](LICENSE) (see
+[MITNC-1.0](http://www.mitnc.com/));
 redistributions and derivative works must retain that exclusion.
 
 > **Bundled runtime notice**: MITNC-1.0 applies only to the `dsh-bioviewer` host
