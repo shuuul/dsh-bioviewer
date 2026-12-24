@@ -462,6 +462,29 @@ describe("resolveOpen: structures", () => {
     });
   });
 
+  test("normalises PubChem, PDB CCD, SMILES, and ESM Atlas targets", () => {
+    expect(resolveOpen("pubchem:aspirin", undefined, undefined).request).toMatchObject({
+      source: "pubchem",
+      id: "aspirin",
+      title: "PubChem aspirin",
+    });
+    expect(resolveOpen("ccd:atp", undefined, undefined).request).toMatchObject({
+      source: "ccd",
+      id: "ATP",
+      title: "CCD ATP",
+    });
+    expect(resolveOpen("smiles:CCO", undefined, undefined).request).toMatchObject({
+      source: "smiles",
+      id: "CCO",
+      title: "SMILES CCO",
+    });
+    expect(resolveOpen("esm:mgyp001480526517", undefined, undefined).request).toMatchObject({
+      source: "esmatlas",
+      id: "MGYP001480526517",
+      title: "ESM Atlas MGYP001480526517",
+    });
+  });
+
   test("a caller-supplied title wins for a structure too", () => {
     expect(resolveOpen("pdb:1cbs", "Cellular retinoic acid-binding protein", undefined).title).toBe(
       "Cellular retinoic acid-binding protein",

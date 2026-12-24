@@ -17,36 +17,12 @@ viewer as the [BioViewer VS Code extension](https://github.com/shuuul/bioviewer)
 
 ## Features
 
-- Structures, density maps, crystallographic data, small molecules, Chimera
-  markers and MD trajectories in the sidebar; markers draw on top of a map
-- Click one MD coordinate file and the plugin pairs it with a topology from the
-  same folder, then loads the pair
-- **Crystallography**: `.mtz`, `.sfcif`, `.sf` and `*.sf.cif` reflection files
-  are synthesized into 2Fo-Fc / Fo-Fc maps by the embedded crystallography wasm
-  engine; you can also load X-ray density and its model from PDBe via
-  `xray:1cbs` or the workspace `+` menu. The inspector offers a Coot view
-  preset, symmetry mates, 3D residue labels, dual-contour and spherical carve
-- The **BioViewer workspace** is one sidebar tab holding MolStudio's own tab bar:
-  each structure, map, crystallography map, marker set and trajectory gets a tab,
-  and closing the workspace releases all of them
-- Metrics (Q-score / map-model CC / DockQ / half-map FSC / pLDDT), Align
-  (TM-align and US-align), Fit map (FlashVESPER on WebGPU or the CPU pool) and
-  trajectory analysis, and optional DAQ cryo-EM validation work out of the box; six wasm engines ship inside the
-  plugin, so they work offline
-- The playback bar supports timestamps, frame stepping, loop modes and range
-  trimming; the inspector plots RMSD / Rg / RMSF curves and can also compute a
-  pairwise RMSD matrix
-- The validation dashboard plots distributions, clicks outliers to focus them,
-  finds poor regions and exports JSON / CSV / scored mmCIF; the toolbar exports
-  publication images (mm/cm/in/px sizes and ppi), animations (PNG ZIP / WebM /
-  MP4), GLB/OBJ/STL/USDZ geometry and Blender scenes
-- The workspace `+` menu browses the session workspace (or local files) and
-  opens what you pick, and fetches entries from PDB / X-ray Density (PDBe) /
-  AlphaFold DB / EMDB
-- Every format also accepts `.gz`; the viewer follows DSH's light/dark theme and
-  locale; a rewritten file **replaces** its object instead of stacking a second one
-- Tools for the model: `bio_open` / `bio_add` put a file or database entry on
-  screen, `bio_measure` / `bio_align` read numbers back
+- **Multi-format sidebar & workspace**: View structures, density maps, crystallographic data, small molecules, Chimera markers, auto-paired MD trajectories, and sandboxed read-only PyMOL `.pse` sessions; all formats accept `.gz`, reload in place on edits, and follow DSH light/dark theme and locale
+- **Surfaces, selections & annotations**: 11 representations (including off-thread WASM Molecular & Gaussian surfaces), named selections & pocket zones, Coulombic ESP / lipophilicity MLP / external field mapping, 5-class non-covalent interactions, 3D distance/angle/dihedral measurements, custom residue callout labels, and auto-derived export colorbars
+- **Structure analysis & modeling**: US-align / TM-align superposition, WASM conformational morphing, biological assembly switching, `.pdbqt`/`.sdf` docking pose browser & 3D Move Model, real-space Jiggle Fit, water finding/checking, pocket detection, 2D SVG ligand diagrams, XL-MS crosslinks, and validation metrics (pLDDT/PAE, Q-score/CC/FSC, lDDT/DockQ, stereochemistry, optional DAQ 3D ResNeXt-18)
+- **Cryo-EM & crystallography**: FlashVESPER Mode B fitting (WebGPU / CPU pool), RELION `.star`/CryoSPARC `.cs`/`.mrcs` 2D class browser & orientation diagnostics, Hide Dust, Color Zone/Sample/Radial, volume arithmetic & enclosed MW/SASA, `.mtz`/`.sfcif`/`*.sf.cif` & PDBe X-ray 2Fo-Fc/Fo-Fc maps (dual contour, symmetry mates, Coot preset); all six WASM engines ship embedded for offline use
+- **Clipping, slices, storyboards, command palette & export**: Camera Z-slab & 6 clipping planes (with GPU solid interior capping), 2D/3D orthogonal volume slices, Saved Scenes & keyframe storyboards, trajectory playback with RMSD/Rg/RMSF plots, `Cmd+K` command palette & script log, and publication PNG/TIFF/JPEG, MP4/WebM/PNG animations, 3D geometry, and Blender export
+- **Extended databases & agent tools**: Workspace `+` menu browses session/local files and fetches PDB, X-ray Density, AlphaFold DB, EMDB, PubChem, PDB CCD, SMILES 3D, and ESM Atlas; model tools `bio_open` / `bio_add` / `bio_measure` / `bio_align` drive the viewer programmatically
 
 ## Screenshots
 
@@ -72,6 +48,7 @@ viewer as the [BioViewer VS Code extension](https://github.com/shuuul/bioviewer)
 | Molecule | `gro` | `gro` |
 | Molecule | `xyz` | `xyz` |
 | Marker model | `cmm` | drawn by MolStudio as spheres and tubes |
+| PyMOL session | `pse` | sandboxed read-only PyMOL session loader (no Python execution) |
 | MD trajectory | `xtc` | `xtc` |
 | MD trajectory | `trr` | `trr` |
 | MD trajectory | `dcd` | `dcd` |
@@ -147,7 +124,7 @@ the workspace tab releases all of them.
 
 ## Agent opens and analysis
 
-`bio_open` takes a path or a `pdb:` / `alphafold:` / `emdb:` / `xray:` entry and
+`bio_open` takes a path or a `pdb:` / `alphafold:` / `emdb:` / `xray:` / `pubchem:` / `ccd:` / `smiles:` / `esmatlas:` entry and
 opens a **new MolStudio tab** in the workspace (opening the sidebar tab first
 when the workspace is not mounted). Objects are addressed by their canvas label —
 the labels `bio_measure` uses. `bio_add` stacks into the workspace's **active**

@@ -73,6 +73,16 @@ export interface StudioLike {
   loadEmdb?(id: string): Promise<void>;
   /** `MolStudio.loadXrayDensity`: downloads X-ray 2Fo-Fc / Fo-Fc maps (and, with the flag, the model). */
   loadXrayDensity?(pdbId: string, options?: { includeStructure?: boolean }): Promise<unknown>;
+  /** `MolStudio.loadPubChem`: downloads a PubChem compound by CID or name. */
+  loadPubChem?(query: string): Promise<unknown>;
+  /** `MolStudio.loadPdbCcd`: downloads a PDB Chemical Component Dictionary entry. */
+  loadPdbCcd?(code: string): Promise<unknown>;
+  /** `MolStudio.loadSmiles`: converts a SMILES string into a 3D conformer. */
+  loadSmiles?(smiles: string): Promise<unknown>;
+  /** `MolStudio.loadEsmAtlas`: downloads a predicted structure from Meta ESM Atlas. */
+  loadEsmAtlas?(mgnifyId: string): Promise<unknown>;
+  /** `MolStudio.loadPymolSession`: sandboxed read-only PyMOL `.pse` session import. */
+  loadPymolSession?(options: { data: Uint8Array; label?: string }): Promise<unknown>;
   /** `MolStudio.loadMarkers`: adds one parsed marker set as its own shape object. */
   loadMarkers?(set: MarkerSet): Promise<void>;
   /** `MolStudio.loadTrajectory`: pairs a topology/structure with MD coordinates. */
@@ -150,6 +160,16 @@ async function loadByteFile(studio: StudioLike, payload: BioViewerPayload): Prom
     throw new Error(
       `dsh-bioviewer: "${title}" is a trajectory coordinate file (${format.id}); pair it with a topology/structure file (.psf, .prmtop, .gro, .pdb) to load.`,
     );
+  }
+  if (format.kind === "session") {
+    if (studio.loadPymolSession === undefined) {
+      throw new Error(
+        `dsh-bioviewer: this Mol* studio cannot load PyMOL sessions — loadPymolSession() is missing, so "${title}" was not loaded.`,
+      );
+    }
+    await removeObjectsMatching(studio, [{ label: title, kind: "structure" }]);
+    await studio.loadPymolSession({ data: bytes, label: title });
+    return;
   }
   if (format.molstarFormat === "") {
     throw new Error(`dsh-bioviewer: format "${format.id}" has no Mol* reader id.`);
@@ -308,6 +328,38 @@ function databaseLoader(studio: StudioLike, payload: StructurePayload): (id: str
         };
       }
       break;
+    case "pubchem":
+      if (studio.loadPubChem !== undefined) {
+        const load = studio.loadPubChem.bind(studio);
+        return async (id: string): Promise<void> => {
+          await load(id);
+        };
+      }
+      break;
+    case "ccd":
+      if (studio.loadPdbCcd !== undefined) {
+        const load = studio.loadPdbCcd.bind(studio);
+        return async (id: string): Promise<void> => {
+          await load(id);
+        };
+      }
+      break;
+    case "smiles":
+      if (studio.loadSmiles !== undefined) {
+        const load = studio.loadSmiles.bind(studio);
+        return async (id: string): Promise<void> => {
+          await load(id);
+        };
+      }
+      break;
+    case "esmatlas":
+      if (studio.loadEsmAtlas !== undefined) {
+        const load = studio.loadEsmAtlas.bind(studio);
+        return async (id: string): Promise<void> => {
+          await load(id);
+        };
+      }
+      break;
   }
   throw new Error(
     `dsh-bioviewer: this Mol* studio cannot open ${payload.source} entries — ` +
@@ -321,6 +373,10 @@ const LOADER_NAME = {
   alphafold: "loadAlphaFoldDb",
   emdb: "loadEmdb",
   xray: "loadXrayDensity",
+  pubchem: "loadPubChem",
+  ccd: "loadPdbCcd",
+  smiles: "loadSmiles",
+  esmatlas: "loadEsmAtlas",
 } as const;
 
 /**
@@ -367,6 +423,16 @@ export function structureLabels(
       return [entry.title, normalizeEmdbLabel(id)];
     case "xray":
       return [entry.title, id.toUpperCase()];
+    case "pubchem":
+      return /^\d+$/.test(id)
+        ? [entry.title, `CID ${id}`, `PubChem ${id}`, id]
+        : [entry.title, `PubChem ${id}`, id];
+    case "ccd":
+      return [entry.title, `CCD ${id.toUpperCase()}`, id.toUpperCase()];
+    case "smiles":
+      return id.length <= 24 ? [entry.title, id] : [entry.title, id, `${id.slice(0, 21)}...`];
+    case "esmatlas":
+      return [entry.title, id.toUpperCase()];
   }
 }
 
@@ -401,6 +467,10 @@ export function agentLabelCandidates(
     [/^alphafold\s+(.+)$/i, "alphafold"],
     [/^emdb\s+(.+)$/i, "emdb"],
     [/^x-?ray(?:\s+density)?\s+(.+)$/i, "xray"],
+    [/^pubchem\s+(.+)$/i, "pubchem"],
+    [/^ccd\s+(.+)$/i, "ccd"],
+    [/^smiles\s+(.+)$/i, "smiles"],
+    [/^esm\s*atlas\s+(.+)$/i, "esmatlas"],
   ];
   for (const [pattern, source] of titles) {
     const match = pattern.exec(wanted);

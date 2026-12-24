@@ -86,7 +86,7 @@ const SUPPORTED =
   `Supported extensions: ${supportedExtensionsText()} (each is also accepted with a .gz suffix). `;
 
 const TARGET_DESCRIPTION =
-  "a file path (absolute or relative to the session working directory), or a database entry as `pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234` or `xray:1cbs` (X-ray 2Fo-Fc / Fo-Fc maps plus the PDB model)";
+  "a file path (absolute or relative to the session working directory), or a database entry as `pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234`, `xray:1cbs`, `pubchem:aspirin`, `ccd:ATP`, `smiles:CCO` or `esmatlas:MGYP001480526517`";
 
 /** Extract the calling agent or throw the canonical "no agent" error. */
 function requireAgent(agent: ToolRunContext["agent"], tool: string): NonNullable<ToolRunContext["agent"]> {
@@ -196,7 +196,7 @@ export function registerViewerTools(ctx: Context, registry: OpenRegistry): () =>
       "Open a biomolecular file or a database structure in a new BioViewer tab. "
       + "Use this instead of sidebar_open for structures and molecules: the extension is validated against the supported biomolecular formats "
       + "(an unsupported file is refused with an actionable error rather than opened in the text editor), and a database entry is addressed directly "
-      + "as `pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234` or `xray:1cbs` with no local file involved. "
+      + "as `pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234`, `xray:1cbs`, `pubchem:aspirin`, `ccd:ATP`, `smiles:CCO` or `esmatlas:MGYP001480526517` with no local file involved. "
       + "Use bio_add to stack another object into a viewer that is already open (overlay a map, add markers, load a second structure). "
       + SUPPORTED
       + "The path may be absolute or relative to the session working directory. "
@@ -221,7 +221,7 @@ export function registerViewerTools(ctx: Context, registry: OpenRegistry): () =>
       + "Use this to overlay a density map on a structure, draw Chimera markers over a map, or load a second PDB next to the first. "
       + "If no BioViewer is open in this session, one is created first (same as bio_open). "
       + "Use bio_open instead when you want a separate tab. "
-      + "A database entry is addressed as `pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234` or `xray:1cbs`. "
+      + "A database entry is addressed as `pdb:1cbs`, `alphafold:P00533`, `emdb:EMD-1234`, `xray:1cbs`, `pubchem:aspirin`, `ccd:ATP`, `smiles:CCO` or `esmatlas:MGYP001480526517`. "
       + SUPPORTED
       + "The path may be absolute or relative to the session working directory. "
       + "The add lands in the CALLING session's sidebar: while that session's sidebar view is not connected, "

@@ -1301,6 +1301,21 @@ function makeKindStudio(seed: readonly KindObject[]): {
     loadXrayDensity: async () => {
       events.push("load:xray");
     },
+    loadPubChem: async () => {
+      events.push("load:pubchem");
+    },
+    loadPdbCcd: async () => {
+      events.push("load:ccd");
+    },
+    loadSmiles: async () => {
+      events.push("load:smiles");
+    },
+    loadEsmAtlas: async () => {
+      events.push("load:esmatlas");
+    },
+    loadPymolSession: async () => {
+      events.push("load:pse");
+    },
     getSnapshot: () => ({ objects: objects.map((object) => ({ ...object })) }),
     remove: async (id: string) => {
       events.push(`remove:${id}`);

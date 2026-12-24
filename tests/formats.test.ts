@@ -32,6 +32,7 @@ const EXPECTED: Readonly<Record<string, { id: string; kind: BioKind; molstarForm
   gro: { id: "gro", kind: "molecule", molstarFormat: "gro" },
   xyz: { id: "xyz", kind: "molecule", molstarFormat: "xyz" },
   cmm: { id: "cmm", kind: "markers", molstarFormat: "" },
+  pse: { id: "pse", kind: "session", molstarFormat: "" },
   xtc: { id: "xtc", kind: "trajectory", molstarFormat: "xtc" },
   trr: { id: "trr", kind: "trajectory", molstarFormat: "trr" },
   dcd: { id: "dcd", kind: "trajectory", molstarFormat: "dcd" },
@@ -96,12 +97,12 @@ describe("BIO_EXTENSIONS", () => {
     expect([...BIO_EXTENSIONS]).toEqual(union);
   });
 
-  test("covers every contracted extension and holds exactly the 27 plain ones", () => {
+  test("covers every contracted extension and holds exactly the 28 plain ones", () => {
     for (const ext of Object.keys(EXPECTED)) {
       expect(BIO_EXTENSIONS).toContain(ext);
     }
     expect(new Set(BIO_EXTENSIONS)).toEqual(new Set(Object.keys(EXPECTED)));
-    expect(BIO_EXTENSIONS.length).toBe(27);
+    expect(BIO_EXTENSIONS.length).toBe(28);
   });
 
   test("has no gz entries: a `.gz` file's host-side extension is literally `gz`", () => {
@@ -141,7 +142,7 @@ describe("BIO_FORMATS", () => {
 
   test("molstarFormat is a real reader id for its kind", () => {
     for (const format of BIO_FORMATS) {
-      if (format.kind === "markers") {
+      if (format.kind === "markers" || format.kind === "session") {
         expect(format.molstarFormat).toBe("");
       } else if (format.kind === "volume") {
         expect(VOLUME_FORMATS.has(format.molstarFormat)).toBe(true);

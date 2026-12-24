@@ -48,7 +48,7 @@
  */
 
 /** Which MolStudio entry point (or none) owns a format. */
-export type BioKind = "structure" | "volume" | "molecule" | "markers" | "trajectory";
+export type BioKind = "structure" | "volume" | "molecule" | "markers" | "trajectory" | "session";
 
 export interface BioFormat {
   readonly id: string;
@@ -155,6 +155,13 @@ export const BIO_FORMATS: readonly BioFormat[] = Object.freeze<BioFormat[]>([
     molstarFormat: "",
     exts: ["cmm"],
     label: "Chimera markers",
+  },
+  {
+    id: "pse",
+    kind: "session",
+    molstarFormat: "",
+    exts: ["pse"],
+    label: "PyMOL session",
   },
   {
     id: "xtc",

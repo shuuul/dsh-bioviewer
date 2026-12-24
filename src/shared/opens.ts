@@ -24,7 +24,15 @@
 import { BIO_EXTENSIONS, detectBioFile } from "./formats";
 
 /** Which database a structure id refers to. */
-export type StructureSource = "pdb" | "alphafold" | "emdb" | "xray";
+export type StructureSource =
+  | "pdb"
+  | "alphafold"
+  | "emdb"
+  | "xray"
+  | "pubchem"
+  | "ccd"
+  | "smiles"
+  | "esmatlas";
 
 /** Open a new tab, or stack into the live BioViewer. */
 export type OpenMode = "open" | "add";
@@ -67,11 +75,18 @@ const SOURCE_PREFIXES: readonly (readonly [string, StructureSource])[] = [
   ["emdb", "emdb"],
   ["xray", "xray"],
   ["xray-density", "xray"],
+  ["pubchem", "pubchem"],
+  ["ccd", "ccd"],
+  ["smiles", "smiles"],
+  ["esmatlas", "esmatlas"],
+  ["esm", "esmatlas"],
 ];
 
 const PDB_ID = /^[0-9][A-Za-z0-9]{3}$/;
 const UNIPROT_ID = /^[A-Z][A-Z0-9]{5,9}$/;
 const EMDB_ID = /^(?:EMD-)?(\d{1,7})$/i;
+const CCD_ID = /^[A-Z0-9]{1,5}$/;
+const ESMATLAS_ID = /^MGYP\d+$/;
 
 /** How many extensions the table carries, for error text. */
 export function supportedExtensionsText(): string {
@@ -107,6 +122,24 @@ function normalizeStructureId(source: StructureSource, raw: string): { id: strin
       const id = value.toUpperCase();
       if (!PDB_ID.test(id)) {
         return { reason: `"${value}" is not a 4-character PDB id for X-ray density (for example 1cbs)` };
+      }
+      return { id };
+    }
+    case "pubchem":
+      return { id: value };
+    case "ccd": {
+      const id = value.toUpperCase();
+      if (!CCD_ID.test(id)) {
+        return { reason: `"${value}" is not a PDB CCD code (for example ATP)` };
+      }
+      return { id };
+    }
+    case "smiles":
+      return { id: value };
+    case "esmatlas": {
+      const id = value.toUpperCase();
+      if (!ESMATLAS_ID.test(id)) {
+        return { reason: `"${value}" is not an ESM Atlas MGnify id (for example MGYP001480526517)` };
       }
       return { id };
     }
@@ -155,6 +188,14 @@ export function structureTitle(source: StructureSource, id: string): string {
       return `EMDB ${id}`;
     case "xray":
       return `X-ray Density ${id}`;
+    case "pubchem":
+      return `PubChem ${id}`;
+    case "ccd":
+      return `CCD ${id}`;
+    case "smiles":
+      return `SMILES ${id.length > 24 ? `${id.slice(0, 24)}…` : id}`;
+    case "esmatlas":
+      return `ESM Atlas ${id}`;
   }
 }
 
@@ -182,7 +223,11 @@ export function isOpenRequest(value: unknown): value is OpenRequest {
       (candidate["source"] === "pdb" ||
         candidate["source"] === "alphafold" ||
         candidate["source"] === "emdb" ||
-        candidate["source"] === "xray")
+        candidate["source"] === "xray" ||
+        candidate["source"] === "pubchem" ||
+        candidate["source"] === "ccd" ||
+        candidate["source"] === "smiles" ||
+        candidate["source"] === "esmatlas")
     );
   }
   return false;

@@ -63,7 +63,14 @@ class FakeStudio implements StudioLike {
   loadAlphaFoldDb?: (id: string) => Promise<void>;
   loadEmdb?: (id: string) => Promise<void>;
   loadXrayDensity?: (pdbId: string, options?: { includeStructure?: boolean }) => Promise<unknown>;
+  loadPubChem?: (query: string) => Promise<unknown>;
+  loadPdbCcd?: (code: string) => Promise<unknown>;
+  loadSmiles?: (smiles: string) => Promise<unknown>;
+  loadEsmAtlas?: (mgnifyId: string) => Promise<unknown>;
+  loadPymolSession?: (options: { data: Uint8Array; label?: string }) => Promise<unknown>;
   loadMarkers?: (set: MarkerSet) => Promise<void>;
+  /** Recorded PyMOL session loads. */
+  readonly sessions: Array<{ data: Uint8Array; label?: string }> = [];
   /** Mints ids for the objects the loaders "create", like Mol*'s state refs. */
   private created = 0;
 
@@ -77,7 +84,7 @@ class FakeStudio implements StudioLike {
   ) {
     this.failure = options.failure;
     this.library = [...(options.library ?? [])];
-    const sources = options.sources ?? ["pdb", "alphafold", "emdb", "xray"];
+    const sources = options.sources ?? ["pdb", "alphafold", "emdb", "xray", "pubchem", "ccd", "smiles", "esmatlas"];
     const record = (source: StructureSource) => async (id: string): Promise<void> => {
       this.events.push(`${source}:${id}`);
       this.database.push({ source, id });
@@ -88,6 +95,17 @@ class FakeStudio implements StudioLike {
     if (sources.includes("pdb")) this.loadPdb = record("pdb");
     if (sources.includes("alphafold")) this.loadAlphaFoldDb = record("alphafold");
     if (sources.includes("emdb")) this.loadEmdb = record("emdb");
+    if (sources.includes("pubchem")) this.loadPubChem = record("pubchem");
+    if (sources.includes("ccd")) this.loadPdbCcd = record("ccd");
+    if (sources.includes("smiles")) this.loadSmiles = record("smiles");
+    if (sources.includes("esmatlas")) this.loadEsmAtlas = record("esmatlas");
+    this.loadPymolSession = async (opts: { data: Uint8Array; label?: string }): Promise<unknown> => {
+      this.events.push(`session:${opts.label ?? ""}`);
+      this.sessions.push(opts);
+      this.create(opts.label ?? "session", "structure");
+      if (this.failure !== undefined) throw this.failure;
+      return { objectIds: ["session"] };
+    };
     if (sources.includes("xray")) {
       this.loadXrayDensity = async (
         pdbId: string,
@@ -223,6 +241,14 @@ function databaseLabel(source: StructureSource, id: string): string {
       return digits === null ? id.trim().toUpperCase() : `EMD-${digits[1]}`;
     }
     case "xray":
+      return id.trim().toUpperCase();
+    case "pubchem":
+      return `PubChem ${id.trim()}`;
+    case "ccd":
+      return id.trim().toUpperCase();
+    case "smiles":
+      return id.trim();
+    case "esmatlas":
       return id.trim().toUpperCase();
   }
 }
@@ -967,6 +993,13 @@ describe("format table coverage", () => {
         expect(studio.calls).toHaveLength(0);
         continue;
       }
+      if (format.kind === "session") {
+        await loadIntoStudio(studio, payload);
+        expect(studio.sessions).toHaveLength(1);
+        expect(studio.sessions[0]?.label).toBe(format.id);
+        expect(studio.sessions[0]?.data).toBeInstanceOf(Uint8Array);
+        continue;
+      }
 
       await loadIntoStudio(studio, payload);
       expect(studio.calls).toHaveLength(1);
@@ -981,5 +1014,33 @@ describe("format table coverage", () => {
         expect(typeof call?.data).toBe("string");
       }
     }
+  });
+
+  test("resolves extended database titles produced by bio_open", async () => {
+    const { resolveStudioObject } = await import("../src/client/load");
+    const studio = new FakeStudio({
+      library: [
+        { id: "pub-1", label: "CID 2244", kind: "structure" },
+        { id: "ccd-1", label: "CCD ATP", kind: "structure" },
+        { id: "esm-1", label: "MGYP001480526517", kind: "structure" },
+        { id: "smi-1", label: "CC(=O)Oc1ccccc1C(=O)O", kind: "structure" },
+      ],
+    });
+    expect(resolveStudioObject(studio, "PubChem 2244", "structure")).toEqual({
+      ok: true,
+      object: { id: "pub-1", label: "CID 2244", kind: "structure" },
+    });
+    expect(resolveStudioObject(studio, "CCD ATP", "structure")).toEqual({
+      ok: true,
+      object: { id: "ccd-1", label: "CCD ATP", kind: "structure" },
+    });
+    expect(resolveStudioObject(studio, "ESM Atlas MGYP001480526517", "structure")).toEqual({
+      ok: true,
+      object: { id: "esm-1", label: "MGYP001480526517", kind: "structure" },
+    });
+    expect(resolveStudioObject(studio, "SMILES CC(=O)Oc1ccccc1C(=O)O", "structure")).toEqual({
+      ok: true,
+      object: { id: "smi-1", label: "CC(=O)Oc1ccccc1C(=O)O", kind: "structure" },
+    });
   });
 });

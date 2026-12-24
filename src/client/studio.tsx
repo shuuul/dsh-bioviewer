@@ -282,6 +282,14 @@ function structureLoadingDetail(payload: StructurePayload, translate: Translate)
       return translate("load.emdb", { id });
     case "xray":
       return translate("load.xray", { id });
+    case "pubchem":
+      return translate("load.pubchem", { id });
+    case "ccd":
+      return translate("load.ccd", { id });
+    case "smiles":
+      return translate("load.smiles", { id });
+    case "esmatlas":
+      return translate("load.esmatlas", { id });
   }
 }
 

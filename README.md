@@ -10,16 +10,12 @@
 
 ## 功能
 
-- 结构、密度图、晶体学数据、小分子、Chimera 标记与 MD 轨迹都能在侧边栏里看；标记可以和密度图叠在一起
-- 点一个 MD 坐标文件，插件会在同一目录里找拓扑自动配对，成对加载
-- **晶体学**：`.mtz`、`.sfcif`、`.sf` 与 `*.sf.cif` 结构因子文件由内嵌的晶体学 wasm 引擎合成 2Fo-Fc / Fo-Fc 图；也可以用 `xray:1cbs` 或工作台的 `+` 菜单从 PDBe 拉取 X 射线密度与模型。检查器提供 Coot 视图预设、对称 mates、3D 残基标签、正负双等高线和球形裁切
-- 「BioViewer 工作台」只占一个侧边栏标签，里面是 MolStudio 自己的标签栏：结构、密度图、晶体学图、标记、轨迹各占一个标签，关掉工作台就一起释放
-- 工具栏里的 Metrics（Q-score / map-model CC / DockQ / 半图 FSC / pLDDT）、Align（含 TM-align 与 US-align）、Fit map（FlashVESPER，WebGPU 或 CPU 池）和轨迹分析都开箱可用；五个 wasm 引擎随插件内嵌分发，离线也能跑
-- 轨迹回放条支持时间戳、逐帧步进、循环与区间裁剪；检查器里直接画 RMSD / Rg / RMSF 曲线，也可算成对 RMSD 矩阵
-- 验证指标面板可画分布图、点击离群点定位、查找差区，并导出 JSON / CSV / 带分数的 mmCIF；工具栏可导出出版图片（mm/cm/in/px 尺寸与 ppi）、动画（PNG ZIP / WebM / MP4）、GLB/OBJ/STL/USDZ 与 Blender 场景
-- 工作台的 `+` 菜单可以直接浏览当前会话的工作区目录（也可以切到本机文件）挑文件打开，也可从 PDB / X-ray Density (PDBe) / AlphaFold DB / EMDB 取条目
-- 所有格式支持 `.gz`；跟随 DSH 的明暗主题与界面语言；文件被改写时**替换**重载而不是叠加
-- 模型侧有工具：`bio_open` / `bio_add` 把文件或数据库条目送进工作台，`bio_measure` / `bio_align` 读回数字
+- **多格式侧边栏预览与工作台**：支持结构、密度图、晶体学结构因子、小分子、Chimera 标记、MD 轨迹（自动配对同目录拓扑）与只读沙箱 PyMOL `.pse` 会话；所有格式支持 `.gz`，文件改写时替换重载，跟随 DSH 明暗主题与语言
+- **表面、选区与标注**：11 种渲染样式（含离线程 WASM 分子/高斯表面）、命名选区与口袋区、库仑 ESP / 亲脂性 MLP / 外场映射、5 类非共价相互作用、3D 距离/角度/二面角测量、自定义残基 3D 标签与导出自动色条
+- **结构分析与建模**：US-align / TM-align 叠合、WASM 构象 Morph、生物组装体切换、`.pdbqt`/`.sdf` 对接构象浏览与 3D Move Model、实空间 Jiggle Fit、水分子查找与校验、口袋检测、2D SVG 配体相互作用图、XL-MS 交联约束，以及完整验证指标（pLDDT/PAE、Q-score/CC/FSC、lDDT/DockQ、立体化学、可选 DAQ 3D ResNeXt-18）
+- **冷冻电镜与晶体学**：FlashVESPER Mode B 拟合（WebGPU / CPU 池）、RELION `.star`/CryoSPARC `.cs`/`.mrcs` 2D 分类与取向诊断、去噪（Hide Dust）、Color Zone/Sample/Radial、体积运算与封闭分子量/SASA、`.mtz`/`.sfcif`/`*.sf.cif` 及 PDBe X-ray 2Fo-Fc/Fo-Fc 图（双等高线、对称 mates、Coot 预设）；六个 WASM 引擎内嵌分发，离线可用
+- **裁切、切片、场景导演、命令面板与导出**：相机 Z-slab 与 6 个裁切面（含 GPU 实体封口）、2D/3D 正交体切片、Saved Scenes 与关键帧 Storyboard、轨迹回放与 RMSD/Rg/RMSF 分析、`Cmd+K` 命令面板与会话脚本日志，以及出版图片（mm/cm/in/px 与 ppi）、MP4/WebM/PNG 动画、3D 几何与 Blender 导出
+- **扩展数据库与 Agent 工具**：工作台 `+` 菜单可浏览工作区/本机文件，并拉取 PDB、X-ray Density、AlphaFold DB、EMDB、PubChem、PDB CCD、SMILES 3D 与 ESM Atlas；模型侧提供 `bio_open` / `bio_add` / `bio_measure` / `bio_align` 工具
 
 ## 截图
 
@@ -45,6 +41,7 @@
 | 小分子 | `gro` | `gro` |
 | 小分子 | `xyz` | `xyz` |
 | 标记模型 | `cmm` | MolStudio 画成球与管 |
+| PyMOL 会话 | `pse` | 只读沙箱 PyMOL 会话解析器（不执行嵌入 Python） |
 | MD 轨迹 | `xtc` | `xtc` |
 | MD 轨迹 | `trr` | `trr` |
 | MD 轨迹 | `dcd` | `dcd` |
@@ -89,7 +86,7 @@ dsh plugin --profile web add "link:$PWD"
 
 ## Agent 打开与分析
 
-`bio_open` 的 `target` 是路径或 `pdb:` / `alphafold:` / `emdb:` / `xray:` 条目，在「BioViewer 工作台」里打开一个**新的 MolStudio 标签**（工作台还没打开时会先打开那个侧边栏 tab）；对象以画布标签出现，也就是 `bio_measure` 用的标签。`bio_add` 用同样的 `target` 把对象叠进工作台的**当前**标签（密度图叠结构、标记叠密度图、再开一个 PDB）。`xray:1cbs`（也接受 `xray-density:1cbs`）加载 `1CBS` 结构与 `1CBS 2Fo-Fc`、`1CBS Fo-Fc` 两张图。没有挂载工作台时，两者回退到原来的 per-file viewer（文件 tab 或隐藏的结构 tab）。`title` 可选。`delivered: true` 表示已到达客户端；`false` 表示侧边栏未挂载、已排队。不支持的扩展名会被拒绝，并列出可支持格式。
+`bio_open` 的 `target` 是路径或 `pdb:` / `alphafold:` / `emdb:` / `xray:` / `pubchem:` / `ccd:` / `smiles:` / `esmatlas:` 条目，在「BioViewer 工作台」里打开一个**新的 MolStudio 标签**（工作台还没打开时会先打开那个侧边栏 tab）；对象以画布标签出现，也就是 `bio_measure` 用的标签。`bio_add` 用同样的 `target` 把对象叠进工作台的**当前**标签（密度图叠结构、标记叠密度图、再开一个 PDB）。`xray:1cbs`（也接受 `xray-density:1cbs`）加载 `1CBS` 结构与 `1CBS 2Fo-Fc`、`1CBS Fo-Fc` 两张图。没有挂载工作台时，两者回退到原来的 per-file viewer（文件 tab 或隐藏的结构 tab）。`title` 可选。`delivered: true` 表示已到达客户端；`false` 表示侧边栏未挂载、已排队。不支持的扩展名会被拒绝，并列出可支持格式。
 
 轨迹走同一套规则：`bio_open` 一个坐标文件时，插件按上面同样的配对规则在同目录找拓扑，找到就加载成对的对象；找不到就以一行错误说明缺什么。
 
