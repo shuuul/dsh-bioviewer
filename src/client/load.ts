@@ -96,7 +96,41 @@ export interface StudioLike {
 const TEXT_DECODER = new TextDecoder();
 
 /** Replacement includes removal AND loading; queuing only the loader would race removal. */
-const pendingLoads = new WeakMap<StudioLike, Promise<void>>();
+const pendingLoads = new WeakMap<StudioLike, Promise<unknown>>();
+
+/**
+ * The unwrapped `loadStructure` / `loadVolume` of a studio whose public methods
+ * are guarded by {@link installStudioLoadGuard}. Calls that already performed
+ * their replacement (everything in this module) use these to avoid queuing
+ * behind themselves.
+ */
+const studioLoadOriginals = new WeakMap<
+  StudioLike,
+  {
+    readonly loadStructure: StudioLike["loadStructure"];
+    readonly loadVolume: StudioLike["loadVolume"];
+  }
+>();
+
+/**
+ * Serialize one studio mutation behind every load already queued for it.
+ *
+ * The returned promise rejects like `work`; the chain itself records only
+ * settlement so one failure cannot poison or block the next load.
+ */
+function enqueueStudioLoad<T>(studio: StudioLike, work: () => Promise<T>): Promise<T> {
+  const previous = pendingLoads.get(studio) ?? Promise.resolve();
+  const next = previous.then(work);
+  const settled = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  pendingLoads.set(studio, settled);
+  void settled.then(() => {
+    if (pendingLoads.get(studio) === settled) pendingLoads.delete(studio);
+  });
+  return next;
+}
 
 /**
  * Loads one payload into a Mol* studio.
@@ -119,8 +153,7 @@ const pendingLoads = new WeakMap<StudioLike, Promise<void>>();
  * user sees in Mol*'s list — and it is also the identity a reload replaces.
  */
 export function loadIntoStudio(studio: StudioLike, payload: ViewerPayload, signal?: AbortSignal): Promise<void> {
-  const previous = pendingLoads.get(studio) ?? Promise.resolve();
-  const next = previous.then(async () => {
+  return enqueueStudioLoad(studio, async () => {
     // MolStudio 0.1.4 publishes hierarchy snapshots with setTimeout(0)
     // (MolStudio.ts:187-195); 0.1.5 flushes a scheduled rebuild inside
     // `getSnapshot()`, but this build must also be correct on 0.1.4. Yield
@@ -138,13 +171,65 @@ export function loadIntoStudio(studio: StudioLike, payload: ViewerPayload, signa
       await loadByteFile(studio, payload);
     }
   });
-  // A failed or superseded request must not poison the next reload.
-  const settled = next.catch(() => {});
-  pendingLoads.set(studio, settled);
-  void settled.then(() => {
-    if (pendingLoads.get(studio) === settled) pendingLoads.delete(studio);
-  });
-  return next;
+}
+
+/**
+ * Make a studio's own Add-object file picker obey the same replacement rule as
+ * {@link loadIntoStudio}.
+ *
+ * `@molstudio/react` 0.7.0's `loadPickedFiles` (the built-in Open file / Open
+ * folder dialog) calls `studio.loadStructure` / `studio.loadVolume` directly,
+ * bypassing this module's "remove the same label+kind first" step. Without a
+ * guard, loading the same PDB twice through that dialog leaves two objects in
+ * the list. Wrapping those two public loaders queues them on the same chain as
+ * agent reloads and removes the previous labels before delegating to the
+ * original method.
+ *
+ * Call this once per live studio, when it mounts (`onTabReady` / `onReady`).
+ */
+export function installStudioLoadGuard(studio: StudioLike): void {
+  if (studioLoadOriginals.has(studio)) return;
+  const originals = {
+    loadStructure: studio.loadStructure.bind(studio),
+    loadVolume: studio.loadVolume.bind(studio),
+  };
+  studioLoadOriginals.set(studio, originals);
+
+  studio.loadStructure = (options) =>
+    enqueueStudioLoad(studio, async () => {
+      await removeObjectsMatching(studio, [{ label: options.label, kind: "structure" }]);
+      await originals.loadStructure(options);
+    });
+
+  studio.loadVolume = (options) =>
+    enqueueStudioLoad(studio, async () => {
+      const crystalLabels = crystallographyVolumeLabels(options.format, options.label);
+      await removeObjectsMatching(
+        studio,
+        crystalLabels === undefined
+          ? [{ label: options.label, kind: "volume" }]
+          : crystalLabels.map((label) => ({ label, kind: "volume" })),
+      );
+      await originals.loadVolume(options);
+    });
+}
+
+/** Call the unguarded loader when present: inside the queue a guarded wrapper would deadlock. */
+function loadStructureUnwrapped(
+  studio: StudioLike,
+  options: Parameters<StudioLike["loadStructure"]>[0],
+): Promise<void> {
+  const original = studioLoadOriginals.get(studio)?.loadStructure;
+  return original === undefined ? studio.loadStructure(options) : original(options);
+}
+
+/** Counterpart of {@link loadStructureUnwrapped} for volume loads. */
+function loadVolumeUnwrapped(
+  studio: StudioLike,
+  options: Parameters<StudioLike["loadVolume"]>[0],
+): Promise<void> {
+  const original = studioLoadOriginals.get(studio)?.loadVolume;
+  return original === undefined ? studio.loadVolume(options) : original(options);
 }
 
 /** The `kind: "bytes"` route: format-driven, unchanged by the database work. */
@@ -192,11 +277,15 @@ async function loadByteFile(studio: StudioLike, payload: BioViewerPayload): Prom
   );
 
   if (format.kind === "volume") {
-    await studio.loadVolume({ data: bytes, label: title, format: format.molstarFormat });
+    await loadVolumeUnwrapped(studio, { data: bytes, label: title, format: format.molstarFormat });
     return;
   }
 
-  await studio.loadStructure({ data: structureData(payload), label: title, format: format.molstarFormat });
+  await loadStructureUnwrapped(studio, {
+    data: structureData(payload),
+    label: title,
+    format: format.molstarFormat,
+  });
 }
 
 /** Text CIF/PDB/SDF as a string; Binary CIF as the original bytes. */

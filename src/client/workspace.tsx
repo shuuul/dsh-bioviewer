@@ -32,6 +32,7 @@ import type { MolStudio } from "@molstudio/core";
 import { STUDIO_OPTIONS } from "./engines";
 import { createDshFileProvider } from "./file-provider";
 import { CloseIcon, ErrorIcon } from "./icons";
+import { installStudioLoadGuard } from "./load";
 import { useViewerLocale } from "./use-locale";
 import { useViewerTheme } from "./use-theme";
 import {
@@ -105,6 +106,9 @@ export function BioWorkspace({ sessionId }: BioWorkspaceProps): ReactElement {
   }, [sessionId, initialTab.id]);
 
   const handleTabReady = useCallback((tab: WorkspaceTabSpec, studio: MolStudio): void => {
+    // The built-in file picker calls studio.loadStructure/loadVolume directly;
+    // the guard makes those reloads replace instead of stacking duplicates.
+    installStudioLoadGuard(studio);
     registrationRef.current?.tabReady(tabInfo(tab), studio);
   }, []);
   const handleTabClosed = useCallback((tab: WorkspaceTabSpec): void => {

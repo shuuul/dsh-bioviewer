@@ -14,7 +14,7 @@ import { BIO_FORMATS, detectBioFile } from "../src/shared/formats";
 import type { BioFormat } from "../src/shared/formats";
 import { structureTitle } from "../src/shared/opens";
 import type { StructureSource } from "../src/shared/opens";
-import { loadIntoStudio } from "../src/client/load";
+import { installStudioLoadGuard, loadIntoStudio } from "../src/client/load";
 import type { StudioLike, StudioObjectSummary } from "../src/client/load";
 import type { BioViewerPayload, MarkersPayload, StructurePayload } from "../src/client/payload";
 
@@ -967,6 +967,71 @@ describe("loadIntoStudio replaces instead of accumulating", () => {
 
     expect(studio.events).toEqual([]);
     expect(studio.library).toEqual([{ id: "ref-1", label: "markers.cmm" }]);
+  });
+});
+
+describe("Studio's own loader calls honor replacement", () => {
+  test("guards the direct loadStructure path used by the Add object file picker", async () => {
+    const studio = new FakeStudio();
+    installStudioLoadGuard(studio);
+    const options = { data: "END\n", label: "1crn", format: "pdb" };
+
+    await studio.loadStructure(options);
+    await studio.loadStructure(options);
+
+    expect(labelsOf(studio)).toEqual(["1crn"]);
+    expect(studio.calls).toHaveLength(2);
+    expect(studio.events.filter((event) => event.startsWith("remove:"))).toHaveLength(1);
+  });
+
+  test("serializes direct loads started together instead of letting both stack", async () => {
+    const studio = new FakeStudio();
+    installStudioLoadGuard(studio);
+    const options = { data: "END\n", label: "1crn", format: "pdb" };
+
+    await Promise.all([studio.loadStructure(options), studio.loadStructure(options)]);
+
+    expect(labelsOf(studio)).toEqual(["1crn"]);
+  });
+
+  test("guards direct volume loads, including the derived MTZ channel labels", async () => {
+    const studio = new FakeStudio();
+    installStudioLoadGuard(studio);
+
+    await studio.loadVolume({ data: "x", label: "map", format: "ccp4" });
+    await studio.loadVolume({ data: "x", label: "map", format: "ccp4" });
+    expect(labelsOf(studio)).toEqual(["map"]);
+
+    await studio.loadVolume({ data: "x", label: "reflections.mtz", format: "mtz" });
+    await studio.loadVolume({ data: "x", label: "reflections.mtz", format: "mtz" });
+    expect(labelsOf(studio)).toEqual(["map", "reflections (2Fo-Fc)", "reflections (Fo-Fc)"]);
+  });
+
+  test("still replaces by label AND kind when the direct caller is Studio", async () => {
+    const studio = new FakeStudio();
+    installStudioLoadGuard(studio);
+
+    await studio.loadVolume({ data: "x", label: "same", format: "ccp4" });
+    await studio.loadStructure({ data: "END\n", label: "same", format: "pdb" });
+    await studio.loadStructure({ data: "END\n", label: "same", format: "pdb" });
+
+    expect(studio.library.map((object) => [object.label, object.kind])).toEqual([
+      ["same", "volume"],
+      ["same", "structure"],
+    ]);
+  });
+
+  test("loadIntoStudio still runs through the guard without deadlocking on its own queue", async () => {
+    const studio = new FakeStudio();
+    installStudioLoadGuard(studio);
+    installStudioLoadGuard(studio);
+
+    await loadIntoStudio(studio, bytesPayload("1crn.pdb", "END\n"));
+    await loadIntoStudio(studio, bytesPayload("1crn.pdb", "END\n"));
+    await loadIntoStudio(studio, bytesPayload("map.mrc", new Uint8Array(4)));
+    await loadIntoStudio(studio, bytesPayload("map.mrc", new Uint8Array(4)));
+
+    expect(labelsOf(studio)).toEqual(["1crn.pdb", "map.mrc"]);
   });
 });
 

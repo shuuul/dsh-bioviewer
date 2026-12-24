@@ -241,12 +241,24 @@ These were read out of the installed `dsh-better-sidebar` and
      loading, so a reload replaces all generated objects instead of stacking a
      second set of channels.
    The workspace keeps the same rule: every MolStudio tab is its own studio and
-   every payload reaching it goes through `loadIntoStudio`, so an in-place reload
-   (or a second `bio_add` of the same label) replaces within that tab. The agent
-   never reuses a workspace tab for a different object — `bio_open` adds one —
-   and a DSH file-tree click still reloads its own per-file tab, not a workspace
-   tab, because that descriptor is where the host's post-write `load()` call
-   lands.
+   every plugin-driven payload goes through `loadIntoStudio`, so an in-place
+   reload (or a second `bio_add` of the same label) replaces within that tab.
+   The agent never reuses a workspace tab for a different object — `bio_open`
+   adds one — and a DSH file-tree click still reloads its own per-file tab, not
+   a workspace tab, because that descriptor is where the host's post-write
+   `load()` call lands.
+   **MolStudio's own Add object file picker needs an explicit guard.**
+   `@molstudio/react` 0.7.0's `loadPickedFiles` (Open file… / Open folder)
+   calls `studio.loadStructure` / `studio.loadVolume` directly and never
+   reaches `loadIntoStudio`; a second picker load therefore stacked a duplicate
+   `1crn`. `BioViewer` (`onReady`) and `BioWorkspace` (`onTabReady`) call
+   `installStudioLoadGuard(studio)`. It wraps those two public methods so they
+   queue on the same per-studio chain and remove the same label+kind first
+   (including MTZ / SF-CIF derived channel labels); `loadIntoStudio` calls the
+   captured original loaders, not the wrappers, so it cannot deadlock behind
+   its own queue. `tests/load.test.ts` pins direct structure/volume reloads,
+   concurrent direct calls and the guard without a `loadIntoStudio` round-trip;
+   `tests/fixtures/viewer-lifecycle.tsx` pins the mounted-viewer wiring.
    Removal and load are serialized together per studio. Queued work uses its
    effect's AbortSignal so superseded requests never start. Core **0.1.5** makes
    `getSnapshot()` flush a scheduled rebuild, so a read right after an awaited

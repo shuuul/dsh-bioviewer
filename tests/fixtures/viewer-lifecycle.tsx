@@ -13,10 +13,13 @@ import type { StudioLike, StudioObjectSummary } from "../../src/client/load";
 let theme = "dark";
 const objects: StudioObjectSummary[] = [];
 let downloads = 0;
+let directLoads = 0;
 let studioLocale: string | undefined;
 let studioOnLocaleChange: ((locale: string) => void) | undefined;
 const studio: StudioLike = {
-  loadStructure: async () => {},
+  loadStructure: async (options) => {
+    objects.push({ id: `direct-${++directLoads}`, label: options.label, kind: "structure" });
+  },
   loadVolume: async () => {},
   getSnapshot: () => ({ objects }),
   remove: async (id) => {
@@ -77,6 +80,16 @@ try {
   assert.equal(status(), "ready");
   assert.equal(downloads, 2, "an actual accession change still loads");
   assert.equal(objects.at(-1)?.label, "2XYZ");
+
+  await act(async () => {
+    await studio.loadStructure({ data: "END\n", label: "2XYZ", format: "pdb" });
+    await studio.loadStructure({ data: "END\n", label: "2XYZ", format: "pdb" });
+  });
+  assert.equal(
+    objects.filter((object) => object.label === "2XYZ" && object.kind === "structure").length,
+    1,
+    "the mounted viewer guards Studio's direct loadStructure (the built-in file picker path)",
+  );
 } finally {
   if (renderer) await act(async () => { renderer.unmount(); });
 }

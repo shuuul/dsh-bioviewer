@@ -37,7 +37,7 @@ import type { MolStudio } from "@molstudio/core";
 import { formatLabel, type CopyKey, type CopyVars } from "./copy";
 import { createDshFileProvider } from "./file-provider";
 import { CloseIcon, ErrorIcon, RetryIcon, SpinnerIcon } from "./icons";
-import { loadIntoStudio } from "./load";
+import { installStudioLoadGuard, loadIntoStudio } from "./load";
 import type { StudioLike } from "./load";
 import type { StudioLocale } from "./locale";
 import type { MarkersPayload, StructurePayload, ViewerPayload } from "./payload";
@@ -112,6 +112,7 @@ export function BioViewer({ payload, theme, sessionId }: BioViewerProps): ReactE
   }, [studio, payload, attempt]);
 
   const handleReady = useCallback((instance: MolStudio): void => {
+    installStudioLoadGuard(instance);
     setStudio(instance);
   }, []);
   useEffect(() => {
