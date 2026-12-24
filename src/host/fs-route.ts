@@ -16,6 +16,9 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
 // Type-only: brings in `ctx.webServer`, `ctx.fs`, and `ctx.workingDirectory`.
 import type {} from "@deepseek-ai/dsh-fs";
 import type {} from "@deepseek-ai/dsh-host-webserver";
@@ -27,6 +30,14 @@ export const LS_ROUTE_PATH = "/bioviewer/ls";
 export const FILE_ROUTE_PATH = "/bioviewer/file";
 /** Upper bound on a single file read (256 MiB covers large cryo-EM maps and MD trajectories). */
 export const MAX_FILE_BYTES = 256 * 1024 * 1024;
+/** Minimum uncompressed file size to stream as HTTP gzip when the client accepts it. */
+export const FILE_GZIP_MIN_BYTES = 16 * 1024;
+
+function acceptsGzip(req: IncomingMessage): boolean {
+  const header = req.headers["accept-encoding"];
+  const raw = Array.isArray(header) ? header.join(",") : (header ?? "");
+  return /\bgzip\b/i.test(raw);
+}
 
 interface SessionLookupFace {
   get?(sessionId: string): { header?: { cwd?: string } } | undefined;
@@ -114,7 +125,9 @@ export function registerFsRoutes(ctx: Context): () => void {
       }
 
       const controller = new AbortController();
-      res.once("close", () => controller.abort());
+      res.once("close", () => {
+        if (!res.writableEnded) controller.abort();
+      });
       try {
         const cwd = sessionCwdForId(ctx, sessionId);
         const requested = url.searchParams.get("path");
@@ -173,7 +186,9 @@ export function registerFsRoutes(ctx: Context): () => void {
       }
 
       const controller = new AbortController();
-      res.once("close", () => controller.abort());
+      res.once("close", () => {
+        if (!res.writableEnded) controller.abort();
+      });
       try {
         const cwd = sessionCwdForId(ctx, sessionId);
         const target = await fs.resolve(requested, {
@@ -182,11 +197,26 @@ export function registerFsRoutes(ctx: Context): () => void {
         });
         const bytes = await fs.readBytes(target, controller.signal, MAX_FILE_BYTES);
         if (controller.signal.aborted || res.headersSent) return;
+        const payload = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const alreadyGz = requested.toLowerCase().endsWith(".gz");
+        if (!alreadyGz && payload.byteLength >= FILE_GZIP_MIN_BYTES && acceptsGzip(req)) {
+          res.writeHead(200, {
+            "content-type": "application/octet-stream",
+            "content-encoding": "gzip",
+            vary: "accept-encoding",
+            "cache-control": "no-store",
+          });
+          await pipeline(Readable.from([payload]), createGzip({ level: 6 }), res, {
+            signal: controller.signal,
+          });
+          return;
+        }
         res.writeHead(200, {
           "content-type": "application/octet-stream",
           "cache-control": "no-store",
+          "content-length": String(payload.byteLength),
         });
-        res.end(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+        res.end(payload);
       } catch (cause) {
         if (controller.signal.aborted) return;
         const err = fsErrorStatus(cause);

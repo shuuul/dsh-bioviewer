@@ -1,39 +1,47 @@
 import { describe, expect, test } from "bun:test";
 import type { Context } from "@deepseek-ai/cordis";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { PassThrough } from "node:stream";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { createDshFileProvider } from "../src/client/file-provider";
-import { FILE_ROUTE_PATH, LS_ROUTE_PATH, registerFsRoutes } from "../src/host/fs-route";
+import { FILE_GZIP_MIN_BYTES, FILE_ROUTE_PATH, LS_ROUTE_PATH, registerFsRoutes } from "../src/host/fs-route";
 
 interface CapturedRoute {
   path: string;
   handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 }
 
-function makeFakeRes() {
-  let status = 200;
-  let body: string | Buffer = "";
-  return {
-    headersSent: false,
-    writeHead(code: number) {
-      status = code;
-      this.headersSent = true;
-    },
-    end(chunk?: string | Buffer) {
-      body = chunk ?? "";
-    },
-    destroy() {},
-    once() {},
-    get status() {
-      return status;
-    },
-    get body() {
-      return body;
-    },
-  };
+class FakeRes extends PassThrough {
+  headersSent = false;
+  status = 200;
+  headers: Record<string, string> = {};
+  private readonly chunks: Buffer[] = [];
+
+  constructor() {
+    super();
+    this.on("data", (chunk: Buffer | string) => {
+      this.chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+  }
+
+  writeHead(code: number, responseHeaders?: Record<string, string>) {
+    this.status = code;
+    this.headers = responseHeaders ? { ...responseHeaders } : {};
+    this.headersSent = true;
+    return this;
+  }
+
+  get body(): Buffer {
+    return Buffer.concat(this.chunks);
+  }
 }
 
-function makeFakeReq(url: string, method = "GET"): IncomingMessage {
-  return { url, method, headers: {} } as unknown as IncomingMessage;
+function makeFakeRes(): FakeRes {
+  return new FakeRes();
+}
+
+function makeFakeReq(url: string, method = "GET", headers: Record<string, string> = {}): IncomingMessage {
+  return { url, method, headers } as unknown as IncomingMessage;
 }
 
 describe("host fs routes (ctx.fs)", () => {
@@ -111,6 +119,87 @@ describe("host fs routes (ctx.fs)", () => {
     // handler runs and 0.3.0 deleted `connection.requestRejection()`, so these
     // routes must never consult the connection service.
     expect(readKeys).not.toContain("connection");
+
+    dispose();
+  });
+
+  test("streams HTTP gzip for >=16 KiB uncompressed files and skips .gz or tiny files", async () => {
+    const routes: CapturedRoute[] = [];
+    const bigRaw = Buffer.alloc(FILE_GZIP_MIN_BYTES * 2, 0x41);
+    const bigGz = gzipSync(bigRaw);
+    const tinyRaw = Buffer.from("ATOM 1\n");
+    const fakeFs = {
+      async resolve(path: string) {
+        return { targetKey: path, path };
+      },
+      processPath(target: { path: string }) {
+        return target.path;
+      },
+      async listDir() {
+        return [];
+      },
+      async readBytes(target: { path: string }) {
+        if (target.path.endsWith(".gz")) return new Uint8Array(bigGz);
+        if (target.path.endsWith("big.cif")) return new Uint8Array(bigRaw);
+        return new Uint8Array(tinyRaw);
+      },
+    };
+    const ctx = {
+      logger: { warn: () => {} },
+      get(key: string) {
+        if (key === "webServer") {
+          return {
+            register(route: CapturedRoute) {
+              routes.push(route);
+              return () => {};
+            },
+          };
+        }
+        if (key === "fs") return fakeFs;
+        return undefined;
+      },
+    } as unknown as Context;
+
+    const dispose = registerFsRoutes(ctx);
+    const fileRoute = routes.find((r) => r.path === FILE_ROUTE_PATH)!;
+
+    // Large uncompressed file with Accept-Encoding: gzip streams gzipped bytes.
+    const gzRes = makeFakeRes();
+    await fileRoute.handler(
+      makeFakeReq(`${FILE_ROUTE_PATH}?sessionId=s1&path=/work/big.cif`, "GET", {
+        "accept-encoding": "gzip, deflate",
+      }),
+      gzRes as unknown as ServerResponse,
+    );
+    expect(gzRes.status).toBe(200);
+    expect(gzRes.headers["content-encoding"]).toBe("gzip");
+    expect(gzRes.headers["vary"]).toBe("accept-encoding");
+    expect(gzRes.body.byteLength).toBeLessThan(bigRaw.byteLength);
+    expect(gunzipSync(gzRes.body)).toEqual(bigRaw);
+
+    // Already-compressed .gz file is never double-compressed.
+    const passthroughRes = makeFakeRes();
+    await fileRoute.handler(
+      makeFakeReq(`${FILE_ROUTE_PATH}?sessionId=s1&path=/work/big.cif.gz`, "GET", {
+        "accept-encoding": "gzip",
+      }),
+      passthroughRes as unknown as ServerResponse,
+    );
+    expect(passthroughRes.status).toBe(200);
+    expect(passthroughRes.headers["content-encoding"]).toBeUndefined();
+    expect(passthroughRes.body).toEqual(bigGz);
+
+    // Tiny file stays uncompressed even when client accepts gzip.
+    const tinyRes = makeFakeRes();
+    await fileRoute.handler(
+      makeFakeReq(`${FILE_ROUTE_PATH}?sessionId=s1&path=/work/tiny.pdb`, "GET", {
+        "accept-encoding": "gzip",
+      }),
+      tinyRes as unknown as ServerResponse,
+    );
+    expect(tinyRes.status).toBe(200);
+    expect(tinyRes.headers["content-encoding"]).toBeUndefined();
+    expect(tinyRes.body).toEqual(tinyRaw);
 
     dispose();
   });
