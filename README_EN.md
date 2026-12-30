@@ -65,9 +65,11 @@ Usage below.
 
 ## Install
 
-Needs **DSH 0.3.0-rc.1** or newer (verified on 0.3.0-rc.4; `cordis` 4.2.1,
-Node.js 24.22.3+, React 19.3 in the client) and **dsh-better-sidebar 0.34.0** or
-newer (the plugin declares `>=0.34.0 <0.36.0`, verified on 0.35.1).
+Needs **DSH 0.3.x** (≥ 0.3.0-rc.1) or **0.4.x** (≥ 0.4.0-rc.1) — the plugin
+declares `^0.3.0-rc.1 || ^0.4.0-rc.1` — verified on 0.4.0-rc.2; `cordis` 4.3.0,
+Node.js 24.22.3+, React 19.3 in the client. Also needs
+**dsh-better-sidebar 0.34.0** or newer (the plugin declares `>=0.34.0 <0.37.0`,
+verified on 0.36.0).
 
 ```sh
 dsh plugin --profile web add dsh-bioviewer

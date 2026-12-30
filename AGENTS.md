@@ -491,31 +491,47 @@ These were read out of the installed `dsh-better-sidebar` and
 
 ## DSH version coupling
 
-The repo is built and tested against **DSH 0.3.0-rc.4**, the runtime inside the
-desktop app: `@deepseek-ai/*` devDependencies are `^0.3.0-rc.4`. The declared
-**floor stays `0.3.0-rc.1`** on purpose: `engines.dsh` is `^0.3.0-rc.1` (when it
-is present it decides **alone** — DSH then ignores every `@deepseek-ai/*` peer
-range), the `@deepseek-ai/dsh-tools` **peer** floor is `^0.3.0-rc.1`, and the
-only break the rc.1 → rc.2 guide lists (`v0.3.0-rc.1/`) is the retired Computer
-use bundle, which touches nothing here; the package's upgrade guide has no
-`v0.3.0-rc.3` / `v0.3.0-rc.4` entries, so the host contracts here are
-unchanged. A pre-release comparator set of the same
-`[major,minor,patch]` tuple admits later prereleases, so `^0.3.0-rc.1` accepts
-`0.3.0-rc.4` and `0.3.0` while still refusing `0.4.0`. The other declared
-requirements are `@deepseek-ai/cordis` `^4.2.0` (devDependency `^4.2.1`, the
-version in the 0.3.0-rc.4 runtime) and
-`engines.node` `>=24.22.3` (the host's own floor: `^24.22.3 || >=26.13.1`).
-The repo also declares `packageManager: "bun@1.5.0"`, matching `@types/bun`
-and both GitHub workflows.
+The repo is built and tested against **DSH 0.4.0-rc.2**, the runtime inside the
+desktop app: `@deepseek-ai/*` devDependencies are `^0.4.0-rc.2`. The declared
+floor still admits **0.3.0-rc.1** on purpose: `engines.dsh` is
+`^0.3.0-rc.1 || ^0.4.0-rc.1` (when it is present it decides **alone** — DSH then
+ignores every `@deepseek-ai/*` peer range), and the `@deepseek-ai/dsh-tools`
+peer uses the same disjunction. The 0.3.0-rc.4 → 0.4.0-rc.1 upgrade guides
+(`v0.3.0-rc.4/`, `v0.4.0-alpha.1/`, `v0.4.0-alpha.2/`, `v0.4.0-alpha.3/`) list
+no break reaching a surface this plugin uses: the Cordis `EventOptions` object
+replaces only a boolean `prepend` shorthand (this plugin registers no
+listeners), the associated-service-key colon change touches no key here
+(`webServer`, `tools`, `fs`, `workingDirectory`, `sessions` are plain keys),
+the LLM map declarations move only `declare module` targets (we only import
+`ContentBlock`), and the Session directory readers affect a client entry point
+we never imported. The 0.4.0-rc.1 → 0.4.0-rc.2 guide (`v0.4.0-rc.1/` has no
+items; `v0.4.0-rc.2/` only changes POSIX mode to `0644` for new text files
+written through `write`, `apply_patch` and `ctx.fs.writeText`, and this plugin
+never writes files) reaches no surface here. The explicit second comparator is
+required because a pre-release satisfies only a comparator set that names a
+pre-release of its own
+`[major,minor,patch]` tuple: `^0.3.0-rc.1` alone refuses `0.4.0-rc.1`, and a
+plain `>=0.3.0-rc.1 <0.5.0` refuses it too under standard semver. The other
+declared requirements are `@deepseek-ai/cordis` `^4.2.0` (devDependency
+`^4.3.0`, the version in the 0.4.0-rc.2 runtime; `^4.2.0` admits both the old
+4.2.x and 4.3.0) and `engines.node` `>=24.22.3` (the host's own floor:
+`^24.22.3 || >=26.13.1`). The repo also declares
+`packageManager: "bun@1.5.0"`, matching `@types/bun` and both GitHub workflows.
+The 0.4.0-rc.2 shell still provides React 19.3.1 through
+`@deepseek-ai/dsh-client-ui-react`, so the client externals are unchanged.
 
-The optional `dsh-better-sidebar` peer spans `>=0.34.0 <0.36.0`, tested against
-**0.35.1**. 0.35.1's `client/service` surface is byte-identical to 0.34.0's
-apart from `SIDEBAR_SERVICE_VERSION`, which is why one range covers both; the
-range was widened only after the whole suite ran against the installed 0.35.1
-(including the verbatim `matchFileViewer` extraction and the
-`FileViewerDescriptor`/`TabDescriptor` field checks) **and** a throwaway host
-showed the client half applying under it — see "Verifying on a real host". A
-future major/minor that changes the service surface still needs its own diff
+The optional `dsh-better-sidebar` peer spans `>=0.34.0 <0.37.0`, tested against
+**0.36.0**. 0.36.0 keeps every method this plugin calls, but rewrites
+`client/service.d.ts` from method syntax to property arrows
+(`registerTab: (descriptor: TabDescriptor) => () => void`), so
+`tests/contract.test.ts` pins the parameter and return types across either
+emitted form. It also registers a sixth built-in viewer, `image`, and removes
+the image extensions from its host-owned hand-over set (`HOST_OWNED_EXTS` is now
+`xlsx`, `xls`, `csv`, `tsv`, `fods`, `pdf`, `svg`, `doc`, `docx`, `ppt`, `pptx`);
+both registration tests pin the 0.36.0 set. The range was widened only after the
+whole suite ran against the installed 0.36.0 **and** a throwaway 0.4.0-rc.2
+host showed the client half applying under it — see "Verifying on a real host".
+A future major/minor that changes the service surface still needs its own diff
 plus test run before the upper bound moves; do not widen on "it probably
 works". **0.33.0 is refused on 0.3.0**: its row never reaches `active`,
 `ctx.betterSidebar` never exists, and the plugin silently degrades to
@@ -590,28 +606,28 @@ React runtime swap and two registry facts worth pinning:
   `manifestVersion: 1` with `dsh.client.platform: "web"`; a **version check** was
   the only thing that refused this plugin on 0.3.0, the manifest itself parsed.
 - **The sidebar's viewer registry grew, and its matcher was renamed.** 0.33.0's
-  `builtinViewers` is `markdown`, `html`, **`jsonl`**, **`media`**, `code`
-  (`tests/registration.test.ts` and `tests/contract.test.ts` reserve all five; a
-  test that still expected three would fail), and 0.34.0 keeps that set. Its
-  `matchFileViewer` still derives the extension from the **last** dot segment,
-  but esbuild renames that helper to `extOf$1` because a second, unrelated
-  `extOf` lives in the media-preview code, so a harness that binds a hardcoded
-  `extOf` gets `ReferenceError: extOf$1 is not defined`.
+  `builtinViewers` was `markdown`, `html`, **`jsonl`**, **`media`**, `code`;
+  0.34.0 and 0.35.1 keep that set, and **0.36.0 adds `image`** (the two
+  registration tests reserve all six; a test that still expected five would
+  fail). Its `matchFileViewer` still derives the extension from the **last** dot
+  segment, but esbuild renames that helper to `extOf$1` because a second,
+  unrelated `extOf` lives in the media-preview code, so a harness that binds a
+  hardcoded `extOf` gets `ReferenceError: extOf$1 is not defined`.
   `tests/registration.test.ts` reads the helper's name out of the shipped
-  function and binds whatever it finds — keep it that way. Every method used here
-  is unchanged in 0.34.0 (`registerFileViewer`, `registerTab`,
+  function and binds whatever it finds — keep it that way. Every method used
+  here is unchanged in 0.36.0 (`registerFileViewer`, `registerTab`,
   `registerFileAction`, `getSnapshot`, `subscribeState`, `hostRouteUrl`,
-  `openFile`, `openTab`), `FileViewerDescriptor` and `FileViewerProps` are
-  identical to 0.33.0, and `TabDescriptor` only gains an optional `nativeKind`.
-  0.34.0's own additions are the `clues` and `windows` faces, `treeToolbarActions`
-  and `treeDocks`.
+  `openFile`, `openTab`); `FileViewerDescriptor` and `FileViewerProps` still
+  carry the 0.33.0 fields plus 0.34.0's `nativeKind` on `TabDescriptor`.
+  0.34.0 added the `clues` and `windows` faces, `treeToolbarActions` and
+  `treeDocks`; 0.36.0 adds no method this plugin calls and moves its extra
+  surface into type declarations and the new built-in viewer.
 
 ## Verifying on a real host
 
-The verified host is **0.3.0-rc.4** (`dsh --version`; installed desktop runtime
-reports `0.3.0-rc.4`, `cordis` 4.2.1, Node 24.22.3); the manifest floor is
-still `0.3.0-rc.1`, whose only rc.2 delta and later rc changes are unrelated
-(see above). Unit tests
+The verified host is **0.4.0-rc.2** (`dsh --version`; installed desktop runtime
+reports `0.4.0-rc.2`, `cordis` 4.3.0, Node 24.22.3, React 19.3.1); the manifest
+still admits `0.3.0-rc.1` (see above). Unit tests
 with a fake ctx cannot see ordering, activation or HTTP behaviour.
 The cheap end-to-end check uses a **throwaway** `DSH_HOME` so the user's
 `~/.dsh` is never touched. Inside the desktop app `dsh` is not on `PATH`: run the
@@ -621,7 +637,7 @@ same CLI through the app binary with
 ```sh
 export DSH_HOME=/tmp/dsh-verify && mkdir -p "$DSH_HOME"
 dsh plugin --profile web add "link:$PWD"        # auto-appends from dsh.bundle.patch
-dsh plugin --profile web add dsh-better-sidebar@0.35.1
+dsh plugin --profile web add dsh-better-sidebar@0.36.0
 dsh --profile web --dump-config | grep -A2 dsh-bioviewer   # row composed?
 dsh --profile web --no-open --port 59391        # background job; read the token URL
 ```
@@ -631,7 +647,7 @@ Then, with the token exchanged for a cookie:
 | Probe | Expected |
 | --- | --- |
 | `GET /` | 200; `window.__DSH_BOOT__` contains a `dsh-bioviewer` row |
-| `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, ~7.5 MB |
+| `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, ~8.8 MB |
 | any `/bioviewer/*` (no cookie) | `401 unauthorized` (text/plain) from the **shell**, which admits every route before its handler — it therefore says nothing about our routes |
 | `GET /bioviewer/open?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"request":null}}` — with a cookie this is the only probe that proves the route registered |
 | `GET /bioviewer/open` (no sessionId) | `400` `bad-request` |
@@ -663,7 +679,7 @@ appearance of `GET /bioviewer/open?sessionId=…` **and**
 `GET /bioviewer/command?sessionId=…` in that request stream — with no
 `Runtime.exceptionThrown` and no `Log.entryAdded` error — is proof that the
 bundle materialized, the sidebar service was live, and both poll loops started.
-That is the check that gated widening the sidebar peer to `<0.36.0`; a full
+That is the check that gated widening the sidebar peer to `<0.37.0`; a full
 file-click-to-render pass is still a manual check when the render path itself is
 touched.
 

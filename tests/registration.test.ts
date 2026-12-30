@@ -34,12 +34,13 @@ const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { na
  * Built-in descriptor ids that must not be re-registered.
  *
  * Tabs come from guide §4.4. Viewers are extracted VERBATIM from the shipped
- * `builtinViewers()` below — the shipped bundle registers five (markdown, html,
- * jsonl, media, code) while guide §5.4 still documents three, so this list is
- * derived from the artifact and only cross-checked against the guide.
+ * `builtinViewers()` below — the shipped bundle registers six (markdown, html,
+ * jsonl, media, code, image) while guide §5.4 still documents three, so this
+ * list is derived from the artifact and only cross-checked against the guide.
+ * `image` arrived in better-sidebar 0.36.0.
  */
 const BUILTIN_TAB_IDS = ["editor", "git", "subagent", "sidechat", "diff", "terminal-bottom"];
-const BUILTIN_VIEWER_IDS = ["markdown", "html", "jsonl", "media", "code"];
+const BUILTIN_VIEWER_IDS = ["markdown", "html", "jsonl", "media", "code", "image"];
 
 /** Legal `fetchStrategy` values, mirrored from the installed `FileFetchStrategy` union. */
 const FETCH_STRATEGIES = ["none", "fsRead", "mediaUrl", "custom", "binary-download"];

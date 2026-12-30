@@ -26,12 +26,15 @@ const shippedClientJs = join(sidebarDir, "lib/client.js");
 
 /** The guide's built-in descriptor ids that must not be re-registered (§4.4 / §5.4). */
 const BUILTIN_TAB_IDS = ["editor", "git", "subagent", "sidechat", "diff", "terminal-bottom"];
-const BUILTIN_VIEWER_IDS = ["markdown", "html", "jsonl", "media", "code"];
+const BUILTIN_VIEWER_IDS = ["markdown", "html", "jsonl", "media", "code", "image"];
 
-/** The extensions better-sidebar's `canOpen` hands to DSH's own document preview (§5.4). */
+/**
+ * The extensions better-sidebar's `canOpen` hands to DSH's own document preview
+ * (§5.4). 0.36.0 moved the image extensions out: it registers its own `image`
+ * viewer for them instead of handing them to DSH.
+ */
 const GUIDE_HOST_OWNED_EXTS = [
-  "xlsx", "xls", "csv", "tsv", "fods", "pdf", "png", "jpg", "jpeg", "gif",
-  "webp", "svg", "bmp", "ico", "doc", "docx", "ppt", "pptx",
+  "xlsx", "xls", "csv", "tsv", "fods", "pdf", "svg", "doc", "docx", "ppt", "pptx",
 ];
 
 /** Specifiers the DSH web shell resolves for a third-party client bundle. */
@@ -125,15 +128,20 @@ describe("C6 installed dsh-better-sidebar contract", () => {
 
   test("the service surface the plugin calls exists in the installed types", () => {
     const dts = read(serviceDts);
-    for (const method of [
-      "registerTab(descriptor: TabDescriptor): () => void",
-      "registerFileViewer(descriptor: FileViewerDescriptor): () => void",
-      "hostRouteUrl(path: string): string",
+    // 0.36.0 rewrote the service declarations from method syntax
+    // (`registerTab(descriptor: TabDescriptor): () => void`) to property
+    // arrows (`registerTab: (descriptor: TabDescriptor) => () => void`).
+    // Accept either emitted form, but still pin every parameter and return
+    // type the plugin relies on, so a real signature change fails here.
+    for (const signature of [
+      /registerTab\s*[:(]\s*\(?\s*descriptor: TabDescriptor\s*\)?\s*(?:=>|:)\s*\(\s*\)\s*=>\s*void/,
+      /registerFileViewer\s*[:(]\s*\(?\s*descriptor: FileViewerDescriptor\s*\)?\s*(?:=>|:)\s*\(\s*\)\s*=>\s*void/,
+      /hostRouteUrl\s*[:(]\s*\(?\s*path: string\s*\)?\s*(?:=>|:)\s*string/,
       // The plugin calls the three-argument form; 0.30 added an optional fourth
       // `options` parameter (line targeting), so only the prefix is pinned.
-      "openFile(scope: SessionScope, path: string, title?: string",
+      /openFile\s*[:(]\s*\(?\s*scope: SessionScope,\s*path: string,\s*title\?: string/,
     ]) {
-      expect(dts).toContain(method);
+      expect(dts).toMatch(signature);
     }
   });
 
