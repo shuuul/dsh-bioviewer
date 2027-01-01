@@ -37,6 +37,12 @@ export type StructureSource =
 /** Open a new tab, or stack into the live BioViewer. */
 export type OpenMode = "open" | "add";
 
+/** Frame ordering for a multi-file structure sequence. */
+export type SequenceSort = "natural" | "none";
+
+/** Upper bound on files in one `bio_sequence` call. */
+export const MAX_SEQUENCE_FILES = 64;
+
 /** A local file to show in the sidebar viewer. */
 export interface OpenFileRequest {
   readonly kind: "file";
@@ -59,7 +65,16 @@ export interface OpenStructureRequest {
   readonly title: string;
 }
 
-export type OpenRequest = OpenFileRequest | OpenStructureRequest;
+/** An ordered multi-file structure sequence (`MolStudio.loadStructureSequence`). */
+export interface OpenSequenceRequest {
+  readonly kind: "sequence";
+  readonly mode: OpenMode;
+  readonly paths: readonly string[];
+  readonly title: string;
+  readonly sort?: SequenceSort;
+}
+
+export type OpenRequest = OpenFileRequest | OpenStructureRequest | OpenSequenceRequest;
 
 /** Outcome of reading the tool's `target` argument. */
 export type ParsedTarget =
@@ -229,6 +244,20 @@ export function isOpenRequest(value: unknown): value is OpenRequest {
         candidate["source"] === "smiles" ||
         candidate["source"] === "esmatlas")
     );
+  }
+  if (candidate["kind"] === "sequence") {
+    const paths = candidate["paths"];
+    if (
+      !Array.isArray(paths)
+      || paths.length === 0
+      || paths.length > MAX_SEQUENCE_FILES
+      || !paths.every((path) => typeof path === "string" && path !== "")
+      || typeof candidate["title"] !== "string"
+    ) {
+      return false;
+    }
+    const sort = candidate["sort"];
+    return sort === undefined || sort === "natural" || sort === "none";
   }
   return false;
 }

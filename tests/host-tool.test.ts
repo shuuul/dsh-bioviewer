@@ -14,7 +14,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import { assertSupportedJsonSchema } from "@deepseek-ai/dsh-tools";
 import { apply } from "../src/index";
 import { COMMAND_WAIT_MS, CommandRegistry } from "../src/host/commands";
-import { FILE_ROUTE_PATH, LS_ROUTE_PATH } from "../src/host/fs-route";
+import { FILE_ROUTE_PATH, LS_ROUTE_PATH, WRITE_ROUTE_PATH } from "../src/host/fs-route";
 import { OpenRegistry } from "../src/host/registry";
 import {
   COMMAND_ROUTE_PATH,
@@ -27,12 +27,42 @@ import {
 import {
   BIO_ADD_TOOL,
   BIO_ALIGN_TOOL,
+  BIO_ANALYZE_TOOL,
+  BIO_CROSSLINKS_TOOL,
+  BIO_DOCKING_TOOL,
+  BIO_FIT_TOOL,
+  BIO_INTERACTIONS_TOOL,
   BIO_MEASURE_TOOL,
+  BIO_MORPH_TOOL,
   BIO_OPEN_TOOL,
+  BIO_SEQUENCE_TOOL,
   registerAnalysisTools,
   registerViewerTools,
 } from "../src/host/tool";
 import { resolveOpen as resolveOpenTarget } from "../src/host/target";
+
+const ALL_TOOLS = [
+  BIO_ADD_TOOL,
+  BIO_ALIGN_TOOL,
+  BIO_ANALYZE_TOOL,
+  BIO_CROSSLINKS_TOOL,
+  BIO_DOCKING_TOOL,
+  BIO_FIT_TOOL,
+  BIO_INTERACTIONS_TOOL,
+  BIO_MEASURE_TOOL,
+  BIO_MORPH_TOOL,
+  BIO_OPEN_TOOL,
+  BIO_SEQUENCE_TOOL,
+].sort();
+
+const ALL_ROUTES = [
+  OPEN_ROUTE_PATH,
+  COMMAND_ROUTE_PATH,
+  RESULT_ROUTE_PATH,
+  LS_ROUTE_PATH,
+  FILE_ROUTE_PATH,
+  WRITE_ROUTE_PATH,
+].sort();
 
 function resolveOpen(
   target: string,
@@ -541,7 +571,9 @@ describe("bio_open registration", () => {
   test("registers bio_open and bio_add", () => {
     const host = fakeHost();
     registerViewerTools(host.ctx, new OpenRegistry());
-    expect(host.tools.map((entry) => (entry as CapturedTool).name).sort()).toEqual([BIO_ADD_TOOL, BIO_OPEN_TOOL]);
+    expect(host.tools.map((entry) => (entry as CapturedTool).name).sort()).toEqual(
+      [BIO_ADD_TOOL, BIO_OPEN_TOOL, BIO_SEQUENCE_TOOL].sort(),
+    );
     const definition = bioOpen(host);
     expect(definition.name).toBe(BIO_OPEN_TOOL);
     // The description has to steer the model away from the generic tool.
@@ -579,6 +611,35 @@ describe("bio_open registration", () => {
     const properties = Object.keys(definition.output.schema.properties ?? {}).sort();
     expect(properties).toEqual(["delivered", "kind", "target", "title"]);
     expect([...(definition.output.schema.required ?? [])].sort()).toEqual(properties);
+  });
+
+  test("bio_sequence resolves ordered frames and queues a sequence request", async () => {
+    const host = fakeHost();
+    const registry = new OpenRegistry();
+    registerViewerTools(host.ctx, registry);
+    const definition = toolNamed(host, BIO_SEQUENCE_TOOL);
+    expect(definition.parameters.required).toEqual(["paths"]);
+    const pending = definition.execute(
+      { paths: ["frames/b.pdb", "frames/a.mmcif"], label: "ensemble", sort: "none", mode: "add" },
+      fakeExec({ headerCwd: "/work" }),
+    );
+    const queued = await registry.wait("s1", { signal: new AbortController().signal, timeoutMs: 0 });
+    expect(queued).toEqual({
+      kind: "sequence",
+      mode: "add",
+      paths: ["/work/frames/b.pdb", "/work/frames/a.mmcif"],
+      title: "ensemble",
+      sort: "none",
+    });
+    expect(await pending).toEqual({
+      kind: "sequence",
+      paths: ["/work/frames/b.pdb", "/work/frames/a.mmcif"],
+      title: "ensemble",
+      delivered: false,
+    });
+    await expect(
+      definition.execute({ paths: ["map.mrc"] }, fakeExec({ headerCwd: "/work" })),
+    ).rejects.toThrow(/only accepts structure or molecule/);
   });
 
   test("degrades with a warning when the host has no tool registry", () => {
@@ -833,7 +894,11 @@ describe("analysis tool registration", () => {
     const host = fakeHost();
     registerAnalysisTools(host.ctx, new CommandRegistry());
     expect(host.tools.map((entry) => (entry as CapturedTool).name).sort()).toEqual(
-      [BIO_ALIGN_TOOL, BIO_MEASURE_TOOL].sort(),
+      ALL_TOOLS.filter((name) => ![
+        BIO_ADD_TOOL,
+        BIO_OPEN_TOOL,
+        BIO_SEQUENCE_TOOL,
+      ].includes(name)).sort(),
     );
     for (const tool of host.tools as CapturedTool[]) {
       expect(() => assertSupportedJsonSchema(tool.output.schema)).not.toThrow();
@@ -1043,14 +1108,14 @@ describe("apply", () => {
 
     // The provider comes up: both register, through the injected callback.
     host.provideServices();
-    expect(host.tools).toHaveLength(4);
+    expect(host.tools).toHaveLength(ALL_TOOLS.length);
     expect(host.tools.map((entry) => (entry as CapturedTool).name).sort()).toEqual(
-      [BIO_ADD_TOOL, BIO_ALIGN_TOOL, BIO_MEASURE_TOOL, BIO_OPEN_TOOL].sort(),
+      ALL_TOOLS,
     );
     expect(bioOpen(host).name).toBe(BIO_OPEN_TOOL);
     expect(bioAdd(host).name).toBe(BIO_ADD_TOOL);
     expect(host.routes.map((route) => route.path).sort()).toEqual(
-      [OPEN_ROUTE_PATH, COMMAND_ROUTE_PATH, RESULT_ROUTE_PATH, LS_ROUTE_PATH, FILE_ROUTE_PATH].sort(),
+      ALL_ROUTES,
     );
     expect(host.routes[0]?.path).toBe(OPEN_ROUTE_PATH);
     expect(typeof host.routes[0]?.handler).toBe("function");
@@ -1063,8 +1128,8 @@ describe("apply", () => {
     const host = fakeHost({ providerLate: true });
     apply(host.ctx);
 
-    expect(host.tools).toHaveLength(4);
-    expect(host.routes).toHaveLength(5);
+    expect(host.tools).toHaveLength(ALL_TOOLS.length);
+    expect(host.routes).toHaveLength(ALL_ROUTES.length);
     expect(host.effects).toHaveLength(1);
     expect(host.injectDeps).toEqual([["webServer", "tools"]]);
   });
@@ -1090,18 +1155,50 @@ describe("apply", () => {
     apply(host.ctx);
 
     expect(host.effects).toHaveLength(1);
-    expect(host.tools).toHaveLength(4);
-    expect(host.routes).toHaveLength(5);
+    expect(host.tools).toHaveLength(ALL_TOOLS.length);
+    expect(host.routes).toHaveLength(ALL_ROUTES.length);
     expect(host.infos.join("\n")).toContain("dsh-bioviewer");
 
     host.effects[0]?.();
-    // Routes go first (file, ls, result, command, open), then the tools (align, measure,
-    // add, open): the reverse of the registration order.
-    expect(host.unregistered).toEqual(["bio_align", "bio_measure", "bio_add", "bio_open"]);
-    expect(host.removed).toEqual([FILE_ROUTE_PATH, LS_ROUTE_PATH, RESULT_ROUTE_PATH, COMMAND_ROUTE_PATH, OPEN_ROUTE_PATH]);
+    // Routes go first (write, file, ls, result, command, open), then the tools
+    // (crosslinks, docking, morph, fit, interactions, analyze, align, measure,
+    // sequence, add, open): the reverse of the registration order.
+    expect(host.unregistered).toEqual([
+      "bio_crosslinks",
+      "bio_docking",
+      "bio_morph",
+      "bio_fit",
+      "bio_interactions",
+      "bio_analyze",
+      "bio_align",
+      "bio_measure",
+      "bio_sequence",
+      "bio_add",
+      "bio_open",
+    ]);
+    expect(host.removed).toEqual([
+      WRITE_ROUTE_PATH,
+      FILE_ROUTE_PATH,
+      LS_ROUTE_PATH,
+      RESULT_ROUTE_PATH,
+      COMMAND_ROUTE_PATH,
+      OPEN_ROUTE_PATH,
+    ]);
     // Unload must be idempotent: a second teardown must not double-dispose.
     host.effects[0]?.();
-    expect(host.unregistered).toEqual(["bio_align", "bio_measure", "bio_add", "bio_open"]);
+    expect(host.unregistered).toEqual([
+      "bio_crosslinks",
+      "bio_docking",
+      "bio_morph",
+      "bio_fit",
+      "bio_interactions",
+      "bio_analyze",
+      "bio_align",
+      "bio_measure",
+      "bio_sequence",
+      "bio_add",
+      "bio_open",
+    ]);
   });
 
   test("degrades per registration if a service is unreadable when it runs", () => {

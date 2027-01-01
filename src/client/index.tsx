@@ -293,6 +293,11 @@ function registerAgentLoops(ctx: Context): void {
         getSessionId: () => ctx.betterSidebar.getSnapshot().sessionId,
         subscribeSession: (listener) => ctx.betterSidebar.subscribeState(listener),
         getStudio: (sessionId) => commandStudioFor(sessionId),
+        readFile: (path, signal) => {
+          const sessionId = ctx.betterSidebar.getSnapshot().sessionId;
+          if (sessionId === undefined) throw new Error("dsh-bioviewer: no session is mounted");
+          return readBytes(ctx, path, { sessionId }, signal);
+        },
         onError: (error) => {
           console.warn("[dsh-bioviewer] the agent-command poll failed", error);
         },

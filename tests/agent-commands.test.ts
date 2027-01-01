@@ -37,7 +37,17 @@ import {
 import { registerStudio, resetStudios } from "../src/client/studios";
 import type { StudioLike, StudioObjectSummary } from "../src/client/load";
 import { COMMAND_WAIT_MS, CommandRegistry } from "../src/host/commands";
-import { BIO_ALIGN_TOOL, BIO_MEASURE_TOOL, registerAnalysisTools } from "../src/host/tool";
+import {
+  BIO_ALIGN_TOOL,
+  BIO_ANALYZE_TOOL,
+  BIO_CROSSLINKS_TOOL,
+  BIO_DOCKING_TOOL,
+  BIO_FIT_TOOL,
+  BIO_INTERACTIONS_TOOL,
+  BIO_MEASURE_TOOL,
+  BIO_MORPH_TOOL,
+  registerAnalysisTools,
+} from "../src/host/tool";
 import {
   commandFailure,
   commandSuccess,
@@ -387,7 +397,16 @@ describe("analysis tool definitions", () => {
     const host = fakeToolHost();
     registerAnalysisTools(host.ctx, new CommandRegistry());
     expect(host.definitions.map((definition) => definition.name).sort()).toEqual(
-      [BIO_ALIGN_TOOL, BIO_MEASURE_TOOL].sort(),
+      [
+        BIO_ALIGN_TOOL,
+        BIO_ANALYZE_TOOL,
+        BIO_CROSSLINKS_TOOL,
+        BIO_DOCKING_TOOL,
+        BIO_FIT_TOOL,
+        BIO_INTERACTIONS_TOOL,
+        BIO_MEASURE_TOOL,
+        BIO_MORPH_TOOL,
+      ].sort(),
     );
     for (const definition of host.definitions) {
       expect(() => assertSupportedJsonSchema(definition.output.schema)).not.toThrow();
@@ -461,6 +480,23 @@ describe("analysis tool definitions", () => {
       mobiles: ["2xyz.pdb"],
       results,
     });
+  });
+
+  test("bio_analyze queues its metric/labels and returns objects and values", async () => {
+    const registry = new CommandRegistry();
+    const host = fakeToolHost();
+    registerAnalysisTools(host.ctx, registry);
+    const analyze = host.definitions.find((definition) => definition.name === BIO_ANALYZE_TOOL)!;
+
+    const pending = analyze.execute({ metric: "volume", labels: ["map.mrc"] }, fakeExec());
+    const command = await registry.wait("s1", { signal: live(), timeoutMs: 1_000 });
+    expect(command).toMatchObject({ kind: "analyze", metric: "volume", labels: ["map.mrc"] });
+    const payload = { objects: [{ role: "volume", label: "map.mrc" }], values: { volumeA3: 10 } };
+    expect(registry.submit("s1", commandSuccess(command!.id, payload))).toBe(true);
+    expect(await pending).toEqual({ metric: "volume", objects: payload.objects, values: payload.values });
+    await expect(analyze.execute({ metric: "volume", labels: [] }, fakeExec())).rejects.toThrow(
+      /metric "volume" needs exactly 1 non-empty label/,
+    );
   });
 
   test("a failed result becomes one readable tool error", async () => {
@@ -687,6 +723,43 @@ const TRAJECTORY_RESULT = {
   elapsedMs: 4.2,
 } as unknown as TrajectoryAnalysisResult;
 
+const INTERACTION_RESULT = {
+  objectId: "s1",
+  scope: "interface",
+  visible: true,
+  showLabels: false,
+  enabledKinds: ["hbond", "salt-bridge"],
+  counts: { hbond: 1, "salt-bridge": 1, "pi-stacking": 0, hydrophobic: 0, metal: 0 },
+  contacts: [
+    {
+      id: "c1",
+      kind: "hbond",
+      a: {
+        atomIndex: 1,
+        residueIndex: 0,
+        chainIndex: 0,
+        chain: "A",
+        residueName: "ASP",
+        residueNumber: 10,
+        atomName: "OD1",
+        position: [0, 0, 0],
+      },
+      b: {
+        atomIndex: 2,
+        residueIndex: 1,
+        chainIndex: 0,
+        chain: "A",
+        residueName: "LYS",
+        residueNumber: 20,
+        atomName: "NZ",
+        position: [2.8, 0, 0],
+      },
+      distance: 2.8,
+      angleDeg: 160,
+    },
+  ],
+};
+
 /** A configurable studio double that records the calls it receives. */
 class FakeStudio implements CommandStudio {
   readonly objects: readonly StudioObjectSummary[];
@@ -772,6 +845,243 @@ class FakeStudio implements CommandStudio {
       chainMapping: [],
       flexibleDomains: [],
     }));
+  }
+
+  async measureStructureSasa(structureId: string): Promise<never> {
+    this.record("measureStructureSasa", structureId);
+    return {
+      structureId,
+      totalA2: 123.4,
+      polarA2: 45.6,
+      apolarA2: 77.8,
+      probeRadiusA: 1.4,
+      nPoints: 100,
+      atomCount: 10,
+      groups: [
+        { groupId: 1, label: "A", kind: "polymer", totalA2: 100, polarA2: 40, apolarA2: 60, isolatedA2: 5, atomCount: 9 },
+      ],
+      interfaces: [
+        { groupA: 1, groupB: 2, labelA: "A", labelB: "B", bsaA2: 12, deltaSasaA2: 4, buriedAA2: 5, buriedBA2: 7 },
+      ],
+      perResidueA2: [1, 2, 3],
+    } as never;
+  }
+
+  async measureVolume(volumeId: string): Promise<never> {
+    this.record("measureVolume", volumeId);
+    return {
+      volumeId,
+      isoSigma: 3,
+      isoAbsolute: 0.02,
+      voxelCount: 1000,
+      totalVoxels: 2000,
+      voxelVolumeA3: 0.01,
+      volumeA3: 10,
+      surfaceAreaA2: 20,
+      integratedDensity: 30,
+      proteinDensityDaPerA3: 0.81,
+      estimatedMwKda: 40,
+    } as never;
+  }
+
+  async detectPockets(structureId: string): Promise<never> {
+    this.record("detectPockets", structureId);
+    return {
+      structureId,
+      spacingA: 1.2,
+      pockets: [
+        {
+          rank: 1,
+          volumeA3: 80,
+          center: [1, 2, 3],
+          radiusA: 4,
+          enclosure: 0.7,
+          hydrophobicFraction: 0.4,
+          druggability: 0.6,
+          voxelCount: 50,
+          liningResidues: [
+            { chain: "A", residueName: "LEU", residueNumber: 10, residueIndex: 0 },
+          ],
+        },
+      ],
+      markerObjectId: "m1",
+    } as never;
+  }
+
+  async findWaters(structureId: string, volumeId: string): Promise<never> {
+    this.record("findWaters", structureId, volumeId);
+    return {
+      structureId,
+      volumeId,
+      mapMean: 0.1,
+      mapSigma: 0.02,
+      peaks: [
+        { rank: 1, position: [1, 2, 3], value: 0.2, sigma: 5, nearestDistA: 2.8, nearestAtomLabel: "A:10:O" },
+      ],
+      markerObjectId: "m2",
+    } as never;
+  }
+
+  async checkWaters(structureId: string): Promise<never> {
+    this.record("checkWaters", structureId);
+    return {
+      structureId,
+      totalWaters: 3,
+      flaggedCount: 1,
+      meanBFactor: 22,
+      issues: [
+        {
+          chain: "A",
+          residueNumber: 301,
+          residueName: "HOH",
+          position: [1, 2, 3],
+          bFactor: 70,
+          nearestDistA: 2.1,
+          nearestPolarDistA: 2.5,
+          densitySigma: 1.0,
+          flags: ["high-b", "weak-density"],
+        },
+      ],
+    } as never;
+  }
+
+  async evaluateDaqMetrics(structureId: string, volumeId: string): Promise<never> {
+    this.record("evaluateDaqMetrics", structureId, volumeId);
+    return {
+      structureId,
+      volumeId,
+      mode: "pdb",
+      backend: "cpu",
+      adapterName: null,
+      pointCount: 100,
+      halfWindow: 10,
+      radius: 8,
+      daqAaMean: 0.7,
+      daqAaMedian: 0.72,
+      daqCaMean: 0.8,
+      daqCaMedian: 0.82,
+      daqSsMean: 0.6,
+      daqSsMedian: 0.62,
+      scoredResidues: 5,
+      perResidueDaqAa: new Float32Array([0.7]),
+      perResidueDaqCa: new Float32Array([0.8]),
+      perResidueDaqSs: new Float32Array([0.6]),
+      perResidueRawAa: new Float32Array([0.7]),
+      perResidueRawCa: new Float32Array([0.8]),
+      perResidueRawSs: new Float32Array([0.6]),
+      residues: [],
+      elapsedMs: 12,
+    } as never;
+  }
+
+  async detectInteractions(objectId: string, options?: unknown): Promise<never> {
+    this.record("detectInteractions", objectId, options);
+    return INTERACTION_RESULT as never;
+  }
+
+  async detectDockingInteractions(
+    receptorId: string,
+    ligandId: string,
+    options?: unknown,
+  ): Promise<never> {
+    this.record("detectDockingInteractions", receptorId, ligandId, options);
+    return INTERACTION_RESULT as never;
+  }
+
+  async fitToMap(referenceVolumeId: string, targetId: string, options?: unknown): Promise<never> {
+    this.record("fitToMap", referenceVolumeId, targetId, options);
+    return {
+      referenceId: referenceVolumeId,
+      targetId,
+      targetKind: "structure",
+      backend: "cpu",
+      adapterName: "flashvesper-cpu",
+      gridDim: 32,
+      rotationCount: 100,
+      elapsedMs: 50,
+      poses: [
+        {
+          rank: 1,
+          euler: [1, 2, 3],
+          translation: [4, 5, 6],
+          matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          score: 0.9,
+          zScore: 8,
+          cc: 0.8,
+          pcc: 0.7,
+          overlap: 0.6,
+        },
+      ],
+    } as never;
+  }
+
+  async morphStructures(structureIds: readonly string[], options?: unknown): Promise<never> {
+    this.record("morphStructures", [...structureIds], options);
+    return {
+      objectId: "morph-1",
+      label: "morph",
+      frameCount: 30,
+      matchedAtoms: 100,
+      matchedResidues: 12,
+      pairRmsds: [0, 0.5, 1],
+      method: "corkscrew",
+      backend: "wasm",
+      elapsedMs: 25,
+    } as never;
+  }
+
+  async loadDockingPoses(options: unknown): Promise<never> {
+    this.record("loadDockingPoses", options);
+    return {
+      objectId: "lig-1",
+      label: "Docking: ligand.pdbqt",
+      format: "pdbqt",
+      poses: [
+        {
+          index: 0,
+          rank: 1,
+          name: "pose-1",
+          affinityKcalMol: -7.2,
+          rmsdLb: 0,
+          rmsdUb: 0,
+          cnnScore: 0.8,
+          cnnAffinity: -7.5,
+          properties: {},
+        },
+      ],
+      interactions: INTERACTION_RESULT,
+    } as never;
+  }
+
+  async loadCrosslinks(structureId: string, input: string, options?: unknown): Promise<never> {
+    this.record("loadCrosslinks", structureId, input, options);
+    return {
+      structureId,
+      label: "links",
+      maxDistanceA: 30,
+      total: 2,
+      resolved: 2,
+      unresolved: 0,
+      satisfied: 1,
+      violated: 1,
+      violationRatePct: 50,
+      meanDistanceA: 20,
+      maxObservedDistanceA: 35,
+      links: [
+        {
+          index: 0,
+          a: { chain: "A", residueNumber: 10, atomName: "CA" },
+          b: { chain: "B", residueNumber: 20, atomName: "CA" },
+          positionA: [0, 0, 0],
+          positionB: [35, 0, 0],
+          distanceA: 35,
+          maxDistanceA: 30,
+          satisfied: false,
+          label: "A:10-B:20",
+        },
+      ],
+      markerObjectId: "cm-1",
+    } as never;
   }
 }
 
@@ -1170,6 +1480,164 @@ function registerFakeStudio(sessionId: string, studio: FakeStudio): void {
 
 afterEach(() => {
   resetStudios();
+});
+
+describe("executeCommand: extended analyses and loaders", () => {
+  test("parseCommand accepts and validates the new command kinds", () => {
+    const commands: StudioCommand[] = [
+      { kind: "analyze", id: "a1", metric: "waters", labels: ["prot", "map"] },
+      { kind: "interactions", id: "i1", target: "prot", ligand: "lig", scope: "interface", kinds: ["hbond"] },
+      { kind: "fit", id: "f1", volume: "map", target: "prot", applyBest: false },
+      { kind: "morph", id: "m1", from: "open", to: "closed", frames: 20, method: "corkscrew" },
+      { kind: "docking", id: "d1", receptor: "prot", ligand: "/data/poses.pdbqt", format: "pdbqt" },
+      { kind: "crosslinks", id: "x1", structure: "prot", path: "/data/links.csv", maxDistanceA: 30 },
+    ];
+    for (const command of commands) expect(parseCommand(command)).toEqual(command);
+    expect(parseCommand({ ...commands[0]!, labels: ["prot"] })).toBeUndefined();
+    expect(parseCommand({ ...commands[1]!, target: "a", ligand: "A" })).toBeUndefined();
+    expect(parseCommand({ ...commands[2]!, applyBest: "yes" })).toBeUndefined();
+    expect(parseCommand({ ...commands[3]!, from: "same", to: "same" })).toBeUndefined();
+    expect(parseCommand({ ...commands[3]!, frames: 1 })).toBeUndefined();
+    expect(parseCommand({ ...commands[4]!, format: "mol2" })).toBeUndefined();
+    expect(parseCommand({ ...commands[5]!, maxDistanceA: 0 })).toBeUndefined();
+  });
+
+  test("every bio_analyze metric dispatches to its MolStudio method", async () => {
+    const cases = [
+      ["sasa", ["prot"], "measureStructureSasa"],
+      ["volume", ["map"], "measureVolume"],
+      ["pockets", ["prot"], "detectPockets"],
+      ["waters", ["prot", "map"], "findWaters"],
+      ["water-check", ["prot"], "checkWaters"],
+      ["daq", ["prot", "map"], "evaluateDaqMetrics"],
+    ] as const;
+    for (const [metric, labels, method] of cases) {
+      const studio = new FakeStudio([object("s1", "prot", "structure"), object("v1", "map", "volume")]);
+      const result = await executeCommand(studio, { kind: "analyze", id: `a-${metric}`, metric, labels });
+      expect(result.ok).toBe(true);
+      expect(studio.calls[0]?.method).toBe(method);
+      if (!result.ok) continue;
+      const values = result.payload["values"] as Record<string, unknown>;
+      expect(JSON.stringify(values)).not.toContain("Float32Array");
+      if (metric === "sasa") expect(values["totalA2"]).toBe(123.4);
+      if (metric === "volume") expect(values["estimatedMwKda"]).toBe(40);
+      if (metric === "daq") expect(values["daqAaMean"]).toBe(0.7);
+    }
+  });
+
+  test("interactions resolves receptor/ligand labels and strips coordinates from contacts", async () => {
+    const studio = new FakeStudio([object("s1", "prot", "structure"), object("s2", "lig", "structure")]);
+    const result = await executeCommand(studio, {
+      kind: "interactions",
+      id: "i1",
+      target: "prot",
+      ligand: "lig",
+      scope: "interface",
+      kinds: ["hbond"],
+      maxInteractions: 5,
+    });
+    expect(result.ok).toBe(true);
+    expect(studio.calls[0]).toEqual({
+      method: "detectDockingInteractions",
+      args: ["s1", "s2", { scope: "interface", kinds: ["hbond"], maxInteractions: 5 }],
+    });
+    if (!result.ok) return;
+    const interactions = result.payload["interactions"] as Record<string, unknown>;
+    expect(interactions["counts"]).toMatchObject({ hbond: 1 });
+    expect(interactions["contacts"]).toEqual([
+      expect.objectContaining({ kind: "hbond", distanceA: 2.8, angleDeg: 160 }),
+    ]);
+    expect(JSON.stringify(interactions)).not.toContain("position");
+  });
+
+  test("fit and morph return bounded object metadata", async () => {
+    const studio = new FakeStudio([
+      object("s1", "open", "structure"),
+      object("s2", "closed", "structure"),
+      object("v1", "map", "volume"),
+    ]);
+    const fit = await executeCommand(studio, {
+      kind: "fit",
+      id: "f1",
+      volume: "map",
+      target: "open",
+      applyBest: false,
+    });
+    expect(fit.ok).toBe(true);
+    expect(studio.calls[0]).toEqual({ method: "fitToMap", args: ["v1", "s1", { applyBest: false }] });
+    const morph = await executeCommand(studio, {
+      kind: "morph",
+      id: "m1",
+      from: "open",
+      to: "closed",
+      frames: 20,
+      method: "linear",
+      easing: "sine",
+      label: "m",
+    });
+    expect(morph.ok).toBe(true);
+    expect(studio.calls[1]).toEqual({
+      method: "morphStructures",
+      args: [["s1", "s2"], { frames: 20, method: "linear", easing: "sine", label: "m" }],
+    });
+    if (morph.ok) {
+      const values = morph.payload["result"] as Record<string, unknown>;
+      expect(values["objectId"]).toBe("morph-1");
+      expect(values["frameCount"]).toBe(30);
+    }
+  });
+
+  test("docking and crosslinks read their files and call the MolStudio loaders", async () => {
+    const studio = new FakeStudio([object("s1", "prot", "structure")]);
+    const reads: string[] = [];
+    const readFile = async (path: string) => {
+      reads.push(path);
+      return { bytes: new TextEncoder().encode(path.endsWith(".pdbqt") ? "MODEL" : "1,2"), gzip: false };
+    };
+    const docking = await executeCommand(
+      studio,
+      {
+        kind: "docking",
+        id: "d1",
+        receptor: "prot",
+        ligand: "/data/ligand.pdbqt",
+        showInteractions: true,
+      },
+      readFile,
+    );
+    expect(docking.ok).toBe(true);
+    expect(studio.calls[0]).toEqual({
+      method: "loadDockingPoses",
+      args: [{
+        data: "MODEL",
+        label: "Docking: ligand.pdbqt",
+        format: "pdbqt",
+        receptorId: "s1",
+        showInteractions: true,
+      }],
+    });
+    const crosslinks = await executeCommand(
+      studio,
+      {
+        kind: "crosslinks",
+        id: "x1",
+        structure: "prot",
+        path: "/data/links.csv",
+        maxDistanceA: 30,
+        showMarkers: true,
+      },
+      readFile,
+    );
+    expect(crosslinks.ok).toBe(true);
+    expect(reads).toEqual(["/data/ligand.pdbqt", "/data/links.csv"]);
+    expect(studio.calls[1]).toMatchObject({
+      method: "loadCrosslinks",
+      args: ["s1", "1,2", { maxDistanceA: 30, showMarkers: true }],
+    });
+    if (crosslinks.ok) {
+      expect((crosslinks.payload["result"] as Record<string, unknown>)["violated"]).toBe(1);
+    }
+  });
 });
 
 describe("pollCommand / submitCommandResult", () => {

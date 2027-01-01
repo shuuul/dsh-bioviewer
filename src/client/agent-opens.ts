@@ -134,8 +134,11 @@ export async function pollOpenRequest(options: PollOptions): Promise<OpenRequest
  * `parseOpenTarget` the tool used.
  */
 export function dispatchOpen(sink: OpenSink, sessionId: string, request: OpenRequest): void {
-  if (request.kind === "file") {
-    sink.openFile({ sessionId }, request.path, request.title);
+  if (request.kind === "file" || request.kind === "sequence") {
+    // Without a workspace there is no sequence viewer fallback; opening the
+    // first frame is still more useful than a blank tab, and the workspace path
+    // (the normal route) shows all frames.
+    sink.openFile({ sessionId }, request.kind === "file" ? request.path : request.paths[0]!, request.title);
     return;
   }
   sink.openTab(

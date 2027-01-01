@@ -1,4 +1,9 @@
-import type { CoordinatesFormat, MarkerSet, TrajectoryModelFormat } from "@molstudio/core";
+import type {
+  CoordinatesFormat,
+  MarkerSet,
+  StructureFormat,
+  TrajectoryModelFormat,
+} from "@molstudio/core";
 import type { StructureSource } from "../shared/opens";
 import type { BioFormat } from "../shared/formats";
 
@@ -85,5 +90,25 @@ export interface TrajectoryPayload {
   readonly gzip: boolean;
 }
 
+/** An ordered set of structural files loaded as one multi-frame sequence. */
+export interface SequencePayload {
+  readonly kind: "sequence";
+  /** The first frame's path, used as the stable reload identity. */
+  readonly path: string;
+  readonly title: string;
+  readonly frames: readonly {
+    readonly label: string;
+    readonly format: StructureFormat;
+    readonly data: string | Uint8Array;
+  }[];
+  readonly sort?: "natural" | "none";
+  readonly gzip: boolean;
+}
+
 /** Everything a bio viewer component can be asked to render. */
-export type ViewerPayload = BioViewerPayload | StructurePayload | MarkersPayload | TrajectoryPayload;
+export type ViewerPayload =
+  | BioViewerPayload
+  | StructurePayload
+  | MarkersPayload
+  | TrajectoryPayload
+  | SequencePayload;

@@ -1,10 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { Context } from "@deepseek-ai/cordis";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createDshFileProvider } from "../src/client/file-provider";
-import { FILE_GZIP_MIN_BYTES, FILE_ROUTE_PATH, LS_ROUTE_PATH, registerFsRoutes } from "../src/host/fs-route";
+import {
+  FILE_GZIP_MIN_BYTES,
+  FILE_ROUTE_PATH,
+  LS_ROUTE_PATH,
+  WRITE_ROUTE_PATH,
+  registerFsRoutes,
+} from "../src/host/fs-route";
 
 interface CapturedRoute {
   path: string;
@@ -42,6 +48,12 @@ function makeFakeRes(): FakeRes {
 
 function makeFakeReq(url: string, method = "GET", headers: Record<string, string> = {}): IncomingMessage {
   return { url, method, headers } as unknown as IncomingMessage;
+}
+
+function makePostReq(url: string, body: Uint8Array): IncomingMessage {
+  const req = Readable.from([Buffer.from(body)]) as unknown as IncomingMessage;
+  Object.assign(req, { url, method: "POST", headers: { "content-type": "application/octet-stream" } });
+  return req;
 }
 
 describe("host fs routes (ctx.fs)", () => {
@@ -202,6 +214,174 @@ describe("host fs routes (ctx.fs)", () => {
     expect(tinyRes.body).toEqual(tinyRaw);
 
     dispose();
+  });
+
+  test("writes exports into the session cwd, numbers collisions, and rejects bad input", async () => {
+    const routes: CapturedRoute[] = [];
+    const writes: Array<{
+      path: string;
+      bytes: number[];
+      expected: unknown;
+      sandboxPolicy: unknown;
+    }> = [];
+    const policyRequests: unknown[] = [];
+    const existing = new Set(["/work/sim/report.mvsj"]);
+    const fakeFs = {
+      sandboxMode: "workspace-write",
+      async resolve(path: string, opts?: { cwd?: string }) {
+        const resolved = path.startsWith("/") ? path : `${opts?.cwd ?? "/work"}/${path}`;
+        return { targetKey: resolved, path: resolved };
+      },
+      processPath(target: { path: string }) {
+        return target.path;
+      },
+      async listDir() {
+        return [];
+      },
+      async writeBytes(
+        target: { path: string },
+        data: Uint8Array,
+        expected?: unknown,
+        _signal?: AbortSignal,
+        sandboxPolicy?: unknown,
+      ) {
+        if (existing.has(target.path)) {
+          const err = new Error("exists") as Error & { code: string };
+          err.code = "FS_NOT_OBSERVED";
+          throw err;
+        }
+        existing.add(target.path);
+        writes.push({ path: target.path, bytes: [...data], expected, sandboxPolicy });
+        return { operation: "create", version: 1 };
+      },
+    };
+    const ctx = {
+      logger: { warn: () => {} },
+      get(key: string) {
+        if (key === "webServer") {
+          return {
+            register(route: CapturedRoute) {
+              routes.push(route);
+              return () => {};
+            },
+          };
+        }
+        if (key === "fs") return fakeFs;
+        if (key === "sessions") return { get: (id: string) => (id === "s1" ? { id: "s1", header: { cwd: "/work/sim" } } : undefined) };
+        if (key === "sandboxPolicy") {
+          return {
+            resolve: (request: unknown) => {
+              policyRequests.push(request);
+              return {
+                mode: "workspace-write",
+                workspaceRoot: "/work/sim",
+                additionalWritableRoots: ["/shared"],
+                sessionId: "s1",
+              };
+            },
+          };
+        }
+        return undefined;
+      },
+    } as unknown as Context;
+    const dispose = registerFsRoutes(ctx);
+    const writeRoute = routes.find((route) => route.path === WRITE_ROUTE_PATH)!;
+
+    const res = makeFakeRes();
+    await writeRoute.handler(
+      makePostReq(`${WRITE_ROUTE_PATH}?sessionId=s1&filename=report.mvsj`, new Uint8Array([65, 66])),
+      res as unknown as ServerResponse,
+    );
+    expect(res.status).toBe(200);
+    expect(JSON.parse(String(res.body))).toMatchObject({
+      ok: true,
+      value: { path: "/work/sim/report (1).mvsj", filename: "report (1).mvsj", bytes: 2, operation: "create" },
+    });
+    expect(writes).toEqual([
+      {
+        path: "/work/sim/report (1).mvsj",
+        bytes: [65, 66],
+        expected: { kind: "createIfAbsent" },
+        sandboxPolicy: {
+          mode: "workspace-write",
+          workspaceRoot: "/work/sim",
+          additionalWritableRoots: ["/shared"],
+          sessionId: "s1",
+        },
+      },
+    ]);
+    expect(policyRequests).toEqual([{ session: { id: "s1", header: { cwd: "/work/sim" } } }]);
+
+    const traversal = makeFakeRes();
+    await writeRoute.handler(
+      makePostReq(`${WRITE_ROUTE_PATH}?sessionId=s1&filename=..%2Fescape.txt`, new Uint8Array([1])),
+      traversal as unknown as ServerResponse,
+    );
+    expect(traversal.status).toBe(400);
+    expect(writes).toHaveLength(1);
+
+    const get = makeFakeRes();
+    await writeRoute.handler(
+      makeFakeReq(`${WRITE_ROUTE_PATH}?sessionId=s1&filename=report.mvsj`, "GET"),
+      get as unknown as ServerResponse,
+    );
+    expect(get.status).toBe(405);
+
+    dispose();
+  });
+
+  test("maps fs denials to 403 and fails closed without the sandbox policy service", async () => {
+    const cases = [
+      { hasPolicy: true, code: "FS_SANDBOX_DENIED", status: 403, errorCode: "FS_SANDBOX_DENIED" },
+      { hasPolicy: true, code: "FS_PERMISSION_DENIED", status: 403, errorCode: "FS_PERMISSION_DENIED" },
+      { hasPolicy: false, code: "", status: 503, errorCode: "unavailable" },
+    ];
+    for (const entry of cases) {
+      const routes: CapturedRoute[] = [];
+      const fakeFs = {
+        sandboxMode: "workspace-write",
+        async resolve(path: string) {
+          return { path };
+        },
+        processPath(target: { path: string }) {
+          return target.path;
+        },
+        async writeBytes() {
+          const err = new Error("denied") as Error & { code: string };
+          err.code = entry.code;
+          throw err;
+        },
+      };
+      const ctx = {
+        logger: { warn: () => {} },
+        get(key: string) {
+          if (key === "webServer") {
+            return {
+              register(route: CapturedRoute) {
+                routes.push(route);
+                return () => {};
+              },
+            };
+          }
+          if (key === "fs") return fakeFs;
+          if (key === "sessions") return { get: () => ({ id: "s1", header: { cwd: "/work" } }) };
+          if (key === "sandboxPolicy" && entry.hasPolicy) {
+            return { resolve: () => ({ mode: "workspace-write", workspaceRoot: "/work" }) };
+          }
+          return undefined;
+        },
+      } as unknown as Context;
+      const dispose = registerFsRoutes(ctx);
+      const writeRoute = routes.find((route) => route.path === WRITE_ROUTE_PATH)!;
+      const res = makeFakeRes();
+      await writeRoute.handler(
+        makePostReq(`${WRITE_ROUTE_PATH}?sessionId=s1&filename=report.mvsj`, new Uint8Array([1])),
+        res as unknown as ServerResponse,
+      );
+      expect(res.status).toBe(entry.status);
+      expect(JSON.parse(String(res.body))).toMatchObject({ ok: false, error: { code: entry.errorCode } });
+      dispose();
+    }
   });
 });
 

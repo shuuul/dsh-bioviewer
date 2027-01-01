@@ -86,6 +86,46 @@ export function metricNeedsDistinctLabels(metric: MeasureMetric): boolean {
   return kinds.length > 1 && new Set(kinds).size === 1;
 }
 
+/** The additional structural / volumetric analyses `bio_analyze` accepts. */
+export const ANALYZE_METRICS = [
+  "sasa",
+  "volume",
+  "pockets",
+  "waters",
+  "water-check",
+  "daq",
+] as const;
+export type AnalyzeMetric = (typeof ANALYZE_METRICS)[number];
+
+export const ANALYZE_REQUIREMENTS: Readonly<Record<AnalyzeMetric, MeasureRequirement>> = {
+  sasa: { kinds: ["structure"], roles: ["structure"] },
+  volume: { kinds: ["volume"], roles: ["volume"] },
+  pockets: { kinds: ["structure"], roles: ["structure"] },
+  waters: { kinds: ["structure", "volume"], roles: ["structure", "volume"] },
+  "water-check": { kinds: ["structure"], roles: ["structure"] },
+  daq: { kinds: ["structure", "volume"], roles: ["structure", "volume"] },
+};
+
+export const INTERACTION_SCOPES = ["ligand", "interface", "selection", "all"] as const;
+export type InteractionScope = (typeof INTERACTION_SCOPES)[number];
+export const INTERACTION_KINDS = [
+  "hbond",
+  "salt-bridge",
+  "pi-stacking",
+  "hydrophobic",
+  "metal",
+] as const;
+export type InteractionKind = (typeof INTERACTION_KINDS)[number];
+
+export const DOCKING_FORMATS = ["pdbqt", "sdf"] as const;
+export type DockingFormat = (typeof DOCKING_FORMATS)[number];
+
+export const MORPH_METHODS = ["corkscrew", "linear"] as const;
+export type MorphMethod = (typeof MORPH_METHODS)[number];
+export const MORPH_EASINGS = ["sine", "linear"] as const;
+export type MorphEasing = (typeof MORPH_EASINGS)[number];
+export const MORPH_FRAME_RANGE = { min: 2, max: 240 } as const;
+
 /** Ask the studio for one metric. */
 export interface MeasureCommand {
   readonly kind: "measure";
@@ -106,12 +146,89 @@ export interface AlignCommand {
   readonly method?: AlignMethod;
 }
 
-export type StudioCommand = MeasureCommand | AlignCommand;
+/** Ask the studio for one additional analysis metric. */
+export interface AnalyzeCommand {
+  readonly kind: "analyze";
+  readonly id: string;
+  readonly metric: AnalyzeMetric;
+  readonly labels: readonly string[];
+}
+
+/** Detect interactions on one structure, or receptor/ligand interactions on two. */
+export interface InteractionsCommand {
+  readonly kind: "interactions";
+  readonly id: string;
+  readonly target: string;
+  /** When present, `target` is the receptor and this is the ligand structure. */
+  readonly ligand?: string;
+  readonly scope?: InteractionScope;
+  readonly kinds?: readonly InteractionKind[];
+  readonly maxInteractions?: number;
+}
+
+/** Fit a target object to a reference volume. */
+export interface FitCommand {
+  readonly kind: "fit";
+  readonly id: string;
+  readonly volume: string;
+  readonly target: string;
+  readonly applyBest?: boolean;
+}
+
+/** Morph between two loaded structures. */
+export interface MorphCommand {
+  readonly kind: "morph";
+  readonly id: string;
+  readonly from: string;
+  readonly to: string;
+  readonly frames?: number;
+  readonly method?: MorphMethod;
+  readonly easing?: MorphEasing;
+  readonly label?: string;
+}
+
+/** Load docking poses for an existing receptor structure. */
+export interface DockingCommand {
+  readonly kind: "docking";
+  readonly id: string;
+  readonly receptor: string;
+  readonly ligand: string;
+  readonly format?: DockingFormat;
+  readonly label?: string;
+  readonly showInteractions?: boolean;
+}
+
+/** Evaluate a crosslink-restraint file against an existing structure. */
+export interface CrosslinksCommand {
+  readonly kind: "crosslinks";
+  readonly id: string;
+  readonly structure: string;
+  readonly path: string;
+  readonly maxDistanceA?: number;
+  readonly showMarkers?: boolean;
+  readonly label?: string;
+}
+
+export type StudioCommand =
+  | MeasureCommand
+  | AlignCommand
+  | AnalyzeCommand
+  | InteractionsCommand
+  | FitCommand
+  | MorphCommand
+  | DockingCommand
+  | CrosslinksCommand;
 
 /** A command before the host mints its request id. */
 export type CommandDraft =
   | Omit<MeasureCommand, "id">
-  | Omit<AlignCommand, "id">;
+  | Omit<AlignCommand, "id">
+  | Omit<AnalyzeCommand, "id">
+  | Omit<InteractionsCommand, "id">
+  | Omit<FitCommand, "id">
+  | Omit<MorphCommand, "id">
+  | Omit<DockingCommand, "id">
+  | Omit<CrosslinksCommand, "id">;
 
 /** Attach the host-minted id to a draft. */
 export function withCommandId(draft: CommandDraft, id: string): StudioCommand {
@@ -196,6 +313,34 @@ export function isMeasureMetric(value: unknown): value is MeasureMetric {
 /** Whether a value is one of the declared alignment methods. */
 export function isAlignMethod(value: unknown): value is AlignMethod {
   return typeof value === "string" && (ALIGN_METHODS as readonly string[]).includes(value);
+}
+
+/** Whether a value is one of the additional analysis metrics. */
+export function isAnalyzeMetric(value: unknown): value is AnalyzeMetric {
+  return typeof value === "string" && (ANALYZE_METRICS as readonly string[]).includes(value);
+}
+
+function isOneOf<T extends string>(value: unknown, values: readonly T[]): value is T {
+  return typeof value === "string" && (values as readonly string[]).includes(value);
+}
+
+function isOptionalBoolean(value: unknown): value is boolean | undefined {
+  return value === undefined || typeof value === "boolean";
+}
+
+function isFiniteInRange(
+  value: unknown,
+  min: number,
+  max: number,
+  integer: boolean,
+): value is number {
+  return (
+    typeof value === "number"
+    && Number.isFinite(value)
+    && value >= min
+    && value <= max
+    && (!integer || Number.isInteger(value))
+  );
 }
 
 /** Whether a value is one of the declared error codes. */
@@ -306,6 +451,138 @@ export function parseCommand(value: unknown): StudioCommand | undefined {
       reference,
       mobiles: [...mobiles],
       ...(method === undefined ? {} : { method }),
+    };
+  }
+  if (candidate["kind"] === "analyze") {
+    if (!isAnalyzeMetric(candidate["metric"])) return undefined;
+    const requirement = ANALYZE_REQUIREMENTS[candidate["metric"]];
+    if (!isLabelList(candidate["labels"], requirement.kinds.length)) return undefined;
+    if ((candidate["labels"] as readonly string[]).length !== requirement.kinds.length) return undefined;
+    return {
+      kind: "analyze",
+      id: candidate["id"],
+      metric: candidate["metric"],
+      labels: [...(candidate["labels"] as readonly string[])],
+    };
+  }
+  if (candidate["kind"] === "interactions") {
+    if (!isNonEmptyString(candidate["target"])) return undefined;
+    const ligand = candidate["ligand"];
+    if (ligand !== undefined && !isNonEmptyString(ligand)) return undefined;
+    const scope = candidate["scope"];
+    if (scope !== undefined && !isOneOf(scope, INTERACTION_SCOPES)) return undefined;
+    const kinds = candidate["kinds"];
+    if (
+      kinds !== undefined
+      && (
+        !Array.isArray(kinds)
+        || kinds.length === 0
+        || kinds.length > INTERACTION_KINDS.length
+        || !kinds.every((kind) => isOneOf(kind, INTERACTION_KINDS))
+      )
+    ) {
+      return undefined;
+    }
+    const maxInteractions = candidate["maxInteractions"];
+    if (maxInteractions !== undefined && !isFiniteInRange(maxInteractions, 1, 1000, true)) {
+      return undefined;
+    }
+    if (
+      ligand !== undefined
+      && typeof candidate["target"] === "string"
+      && ligand.toLowerCase() === candidate["target"].trim().toLowerCase()
+    ) {
+      return undefined;
+    }
+    return {
+      kind: "interactions",
+      id: candidate["id"],
+      target: candidate["target"],
+      ...(ligand === undefined ? {} : { ligand }),
+      ...(scope === undefined ? {} : { scope }),
+      ...(kinds === undefined ? {} : { kinds: [...(kinds as readonly InteractionKind[])] }),
+      ...(maxInteractions === undefined ? {} : { maxInteractions }),
+    };
+  }
+  if (candidate["kind"] === "fit") {
+    if (!isNonEmptyString(candidate["volume"]) || !isNonEmptyString(candidate["target"])) return undefined;
+    if (!isOptionalBoolean(candidate["applyBest"])) return undefined;
+    const applyBest = candidate["applyBest"];
+    return {
+      kind: "fit",
+      id: candidate["id"],
+      volume: candidate["volume"],
+      target: candidate["target"],
+      ...(applyBest === undefined ? {} : { applyBest }),
+    };
+  }
+  if (candidate["kind"] === "morph") {
+    if (!isNonEmptyString(candidate["from"]) || !isNonEmptyString(candidate["to"])) return undefined;
+    if (
+      typeof candidate["from"] === "string"
+      && typeof candidate["to"] === "string"
+      && candidate["from"].trim().toLowerCase() === candidate["to"].trim().toLowerCase()
+    ) {
+      return undefined;
+    }
+    const frames = candidate["frames"];
+    if (
+      frames !== undefined
+      && !isFiniteInRange(frames, MORPH_FRAME_RANGE.min, MORPH_FRAME_RANGE.max, true)
+    ) {
+      return undefined;
+    }
+    const method = candidate["method"];
+    if (method !== undefined && !isOneOf(method, MORPH_METHODS)) return undefined;
+    const easing = candidate["easing"];
+    if (easing !== undefined && !isOneOf(easing, MORPH_EASINGS)) return undefined;
+    const label = candidate["label"];
+    if (label !== undefined && typeof label !== "string") return undefined;
+    return {
+      kind: "morph",
+      id: candidate["id"],
+      from: candidate["from"],
+      to: candidate["to"],
+      ...(frames === undefined ? {} : { frames }),
+      ...(method === undefined ? {} : { method }),
+      ...(easing === undefined ? {} : { easing }),
+      ...(label === undefined ? {} : { label }),
+    };
+  }
+  if (candidate["kind"] === "docking") {
+    if (!isNonEmptyString(candidate["receptor"]) || !isNonEmptyString(candidate["ligand"])) return undefined;
+    const format = candidate["format"];
+    if (format !== undefined && !isOneOf(format, DOCKING_FORMATS)) return undefined;
+    const label = candidate["label"];
+    if (label !== undefined && typeof label !== "string") return undefined;
+    if (!isOptionalBoolean(candidate["showInteractions"])) return undefined;
+    const showInteractions = candidate["showInteractions"];
+    return {
+      kind: "docking",
+      id: candidate["id"],
+      receptor: candidate["receptor"],
+      ligand: candidate["ligand"],
+      ...(format === undefined ? {} : { format }),
+      ...(label === undefined ? {} : { label }),
+      ...(showInteractions === undefined ? {} : { showInteractions }),
+    };
+  }
+  if (candidate["kind"] === "crosslinks") {
+    if (!isNonEmptyString(candidate["structure"]) || !isNonEmptyString(candidate["path"])) return undefined;
+    const maxDistanceA = candidate["maxDistanceA"];
+    if (maxDistanceA !== undefined && !isFiniteInRange(maxDistanceA, 0.1, 1000, false)) return undefined;
+    const label = candidate["label"];
+    if (label !== undefined && typeof label !== "string") return undefined;
+    if (!isOptionalBoolean(candidate["showMarkers"])) return undefined;
+    const showMarkers = candidate["showMarkers"];
+    return {
+      kind: "crosslinks",
+      id: candidate["id"],
+      structure: candidate["structure"],
+      path: candidate["path"],
+      ...(maxDistanceA === undefined ? {} : { maxDistanceA }),
+      ...(label === undefined ? {} : { label }),
+      ...(showMarkers === undefined ? {} : { showMarkers }),
     };
   }
   return undefined;

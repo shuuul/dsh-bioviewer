@@ -61,4 +61,31 @@ describe("payloadFromOpenRequest", () => {
     expect(payload.sets).toHaveLength(1);
     expect(payload.sets[0]?.markers).toHaveLength(1);
   });
+
+  test("a sequence request reads every frame in order and keeps the sort", async () => {
+    const request: OpenRequest = {
+      kind: "sequence",
+      mode: "open",
+      paths: ["/data/b.pdb", "/data/a.pdb"],
+      title: "frames",
+      sort: "none",
+    };
+    const reads: string[] = [];
+    const payload = await payloadFromOpenRequest(request, async (path) => {
+      reads.push(path);
+      return { bytes: new TextEncoder().encode("ATOM\n"), gzip: false };
+    });
+    expect(reads).toEqual(["/data/b.pdb", "/data/a.pdb"]);
+    expect(payload).toEqual({
+      kind: "sequence",
+      path: "/data/b.pdb",
+      title: "frames",
+      sort: "none",
+      gzip: false,
+      frames: [
+        { label: "b.pdb", format: "pdb", data: "ATOM\n" },
+        { label: "a.pdb", format: "pdb", data: "ATOM\n" },
+      ],
+    });
+  });
 });

@@ -7,6 +7,7 @@
  *
  * @module dsh-bioviewer/client/open-payload
  */
+import type { StructureFormat } from "@molstudio/core";
 import { detectBioFile } from "../shared/formats";
 import { unsupportedPathReason, type OpenRequest } from "../shared/opens";
 import { parseCmmMarkerSets } from "./cmm";
@@ -37,6 +38,42 @@ export async function payloadFromOpenRequest(
 ): Promise<ViewerPayload> {
   if (request.kind === "structure") {
     return { kind: "structure", source: request.source, id: request.id, title: request.title };
+  }
+  if (request.kind === "sequence") {
+    const frames: {
+      label: string;
+      format: StructureFormat;
+      data: string | Uint8Array;
+    }[] = [];
+    let gzip = false;
+    for (const path of request.paths) {
+      const detected = detectBioFile(path);
+      if (
+        detected === undefined
+        || (detected.format.kind !== "structure" && detected.format.kind !== "molecule")
+      ) {
+        throw new Error(
+          `"${path}" is not a structure or molecule file that can be loaded as a sequence frame.`,
+        );
+      }
+      const read = await readFile(path, signal);
+      gzip = gzip || read.gzip;
+      frames.push({
+        label: detected.baseName,
+        format: detected.format.molstarFormat as StructureFormat,
+        data: path.toLowerCase().endsWith(".bcif") || path.toLowerCase().endsWith(".bcif.gz")
+          ? read.bytes
+          : new TextDecoder().decode(read.bytes),
+      });
+    }
+    return {
+      kind: "sequence",
+      path: request.paths[0]!,
+      title: request.title,
+      frames,
+      ...(request.sort === undefined ? {} : { sort: request.sort }),
+      gzip,
+    };
   }
   const detected = detectBioFile(request.path);
   if (detected === undefined) {

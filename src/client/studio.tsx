@@ -43,6 +43,7 @@ import type { StudioLocale } from "./locale";
 import type { MarkersPayload, StructurePayload, ViewerPayload } from "./payload";
 import { registerStudio } from "./studios";
 import { STUDIO_OPTIONS } from "./engines";
+import { createDshSaveFile } from "./save-file";
 import { useViewerLocale } from "./use-locale";
 
 export interface BioViewerProps {
@@ -80,6 +81,10 @@ export function BioViewer({ payload, theme, sessionId }: BioViewerProps): ReactE
   const { locale, onLocaleChange, t } = useViewerLocale();
   const fileProvider = useMemo(
     () => (sessionId === undefined ? undefined : createDshFileProvider({ sessionId })),
+    [sessionId],
+  );
+  const saveFile = useMemo(
+    () => (sessionId === undefined ? undefined : createDshSaveFile({ sessionId })),
     [sessionId],
   );
   const [studio, setStudio] = useState<StudioLike | null>(null);
@@ -190,6 +195,7 @@ export function BioViewer({ payload, theme, sessionId }: BioViewerProps): ReactE
           onReady={handleReady}
           onError={handleStudioError}
           fileProvider={fileProvider}
+          saveFile={saveFile}
           studioOptions={STUDIO_OPTIONS}
         />
         {overlay !== null && <div style={OVERLAY_STYLE}>{overlay}</div>}
@@ -268,6 +274,11 @@ function loadingDetail(payload: ViewerPayload, translate: Translate, locale: Stu
       return translate("load.trajectory", {
         model: payload.model.label,
         coordinates: payload.coordinates.label,
+      });
+    case "sequence":
+      return translate("load.sequence", {
+        frames: String(payload.frames.length),
+        title: payload.title,
       });
   }
 }

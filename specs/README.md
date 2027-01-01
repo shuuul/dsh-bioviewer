@@ -7,7 +7,6 @@ explicit acceptance evidence, or a handoff. Specs record execution, not permanen
 
 | Spec | Status | Outcome |
 | --- | --- | --- |
-
 ## Archived specs
 
 | Spec | Completed | Outcome |
@@ -25,6 +24,7 @@ explicit acceptance evidence, or a handoff. Specs record execution, not permanen
 | [011 — Agent analysis tools: measure and align on the live studio](archive/011-agent-analysis-tools.md) | 2026-12-08 | `bio_measure` / `bio_align` round trip into the live studio; geometry and q-score returned live, and two silent transport bugs were pinned on the way. |
 | [012 — Native MolStudio tabs: one workspace surface in the sidebar](archive/012-native-molstudio-tabs.md) | 2026-12-08 | One sidebar tab hosting `StudioWorkspace`; two opens became two MolStudio tabs beside the seeded one, which was replaced. |
 | [013 — Upstream bump: MolStudio 0.4.0 crystallography and trajectory analysis](archive/013-molstudio-040-crystallography-trajectory.md) | 2026-12-21 | MolStudio 0.4.0 deps and five embedded engines; MTZ/SF-CIF/X-ray loading, `bio_measure` trajectory metric, docs sync, throwaway host verified; 494 tests pass. |
+| [014 — New DSH interfaces from MolStudio 0.8](archive/014-new-dsh-bio-capabilities.md) | 2027-01-01 | MolViewSpec, extended formats, 11 tools/6 routes, bounded analysis/docking/crosslinks/sequence and sandbox-aware workspace saves; 517 tests pass. |
 
 ## Lifecycle and ownership
 

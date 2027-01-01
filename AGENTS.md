@@ -80,17 +80,17 @@ flowchart TD
   load["load(path, scope, signal)"]
   route["GET sidebar/file?sessionId&path"]
   gunzip["gunzip() via DecompressionStream"]
-  payload["ViewerPayload (bytes | structure | markers | trajectory)"]
+  payload["ViewerPayload (bytes | structure | markers | trajectory | sequence)"]
   viewer["BioViewer → &lt;Studio&gt;"]
   molstudio["MolStudio (loadStructure / loadVolume / loadPdb / loadAlphaFoldDb / loadEmdb / loadXrayDensity / loadMarkers)"]
   molstar["Mol*"]
 
-  model["model calls bio_open / bio_add"]
+  model["model calls bio_open / bio_add / bio_sequence"]
   tool["src/host/tool.ts"]
   registry["src/host/registry.ts (per-session queue)"]
   poll["src/client/agent-opens.ts long-polls GET bioviewer/open"]
 
-  analysis["model calls bio_measure / bio_align"]
+  analysis["model calls bio_measure / ... / bio_crosslinks"]
   commands["src/host/commands.ts (per-session request + waiter)"]
   commandRoute["GET bioviewer/command · POST bioviewer/result"]
   executor["src/client/agent-commands.ts (resolve labels, call MolStudio)"]
@@ -111,28 +111,29 @@ mounted. Both end at `MolStudio`.
 
 | Path | Role |
 | --- | --- |
-| `src/index.ts` | **Host half.** Owns the four model tools and their five host routes (`open`, `command`, `result`, `ls`, `file`); also the loader row that makes the client half discoverable. |
-| `src/host/tool.ts` | `bio_open` / `bio_add` map a target and queue it; `bio_measure` / `bio_align` queue an analysis command and await its result. |
+| `src/index.ts` | **Host half.** Owns eleven model tools and six host routes (`open`, `command`, `result`, `ls`, `file`, `write`); also the loader row that makes the client half discoverable. |
+| `src/host/tool.ts` | `bio_open` / `bio_add` / `bio_sequence` map targets and queue opens; `bio_measure` / `bio_align` / `bio_analyze` / `bio_interactions` / `bio_fit` / `bio_morph` / `bio_docking` / `bio_crosslinks` queue a command and await its bounded result. |
 | `src/host/target.ts` | Pure target → `OpenRequest` mapping (no cordis, no DSH imports, so it tests alone). |
 | `src/host/registry.ts` | Per-session open queue + parked long-poll waiters (consume-once, bounded). |
 | `src/host/commands.ts` | Per-session analysis command queue + awaited results; mints ids, enforces the budget and the never-polled grace. |
 | `src/host/route.ts` | The `GET /bioviewer/open`, `GET /bioviewer/command` polls and the `POST /bioviewer/result` answer. |
 | `src/client/index.tsx` | **Client half entry.** Registers the viewers (trajectory coordinates included), the compressed-file sniffer, the structure/workspace tabs and the "open in workspace" file action. Owns stylesheet injection and the host-route resolver. |
 | `src/client/agent-opens.ts` | The poll loop that receives agent opens/adds and dispatches them: workspace tab for `open`, active workspace studio for `add`, per-file fallback. |
-| `src/client/agent-commands.ts` | The command poll loop: resolves labels against the live studio, calls MolStudio and posts the numbers back. |
+| `src/client/agent-commands.ts` | The command poll loop: resolves labels against the live studio, calls MolStudio, reads ligand/restraint files when a command references a path, and posts bounded JSON back. |
 | `src/client/studios.ts` | Live per-file `MolStudio` registry so `bio_add` can stack into the current file tab. |
 | `src/client/workspace.tsx` | `BioWorkspace`: the body of the single sidebar tab, one `<StudioWorkspace>` per session with the engine/theme/locale wiring and the registry callbacks. |
 | `src/client/workspaces.ts` | Per-session registry of the live workspace: add a MolStudio tab, follow the active studio, wait (bounded) for the tab to mount; `commandStudioFor` prefers it over the per-file registry. |
 | `src/client/transport.ts` | Prefix-safe URL resolution for this plugin's own host routes. |
-| `src/host/fs-route.ts` | The `GET bioviewer/ls` (one directory level) and `GET bioviewer/file` (bounded bytes) on `ctx.fs`, i.e. the host side of the file provider. |
+| `src/host/fs-route.ts` | The `GET bioviewer/ls` (one directory level), `GET bioviewer/file` (bounded bytes) and `POST bioviewer/write` (create-if-absent export) on `ctx.fs`. |
 | `src/client/file-provider.ts` | `HostFileProvider` adapter over those two routes, handed to `<Studio fileProvider>` and `<StudioWorkspace fileProvider>`. |
+| `src/client/save-file.ts` | `createDshSaveFile`: the `saveFile` prop passed to both MolStudio surfaces; posts export bytes to `bioviewer/write` and reports the host-chosen numbered name. |
 | `src/client/trajectory.ts` | `pairTrajectoryPayload`: coordinate file + sibling topology, shared by the file viewer and an agent open. |
 | `src/client/paths.ts` | `baseName` / `parentDirOf`, separator-agnostic (Windows drive paths arrive with backslashes). |
-| `src/shared/formats.ts` | Pure format table + `detectBioFile` / `isBioFile`. Zero imports. Volume formats include crystallography (`mtz`, `sfcif`/`sf`); structure-factor CIF named `*.sf.cif` is detected ahead of the generic `.cif` route (the load path re-detects anyway). Trajectory coordinates are a table kind of their own (`xtc`, `trr`, `dcd`, `nc`/`nctraj`/`ncdf`, `lammpstrj`); a topology (`.psf`/`.prmtop`/`.top`) is deliberately *not* a viewer format. |
-| `src/shared/opens.ts` | The agent-open wire contract (`OpenRequest`, `parseOpenTarget`, …). Shared by both halves. Database sources are `pdb`, `alphafold`, `emdb` and `xray` (the last accepts the `xray:` / `xray-density:` prefix and loads `loadXrayDensity(id, { includeStructure: true })`). |
-| `src/shared/commands.ts` | The analysis wire contract (command/result envelopes, metric requirements, parsers). No DOM, no cordis. |
+| `src/shared/formats.ts` | Pure format table + `detectBioFile` / `isBioFile`. Zero imports. Besides the original formats it claims `pqr`, `lammps_data` (`.data`/`.lammps`/`.lammpsdata`), DSN6 (`dsn6`/`brix`), `cube`/`cub`, `dx`/`dxbin`, `dscif` and MolViewSpec (`mvsj`/`mvsx`). `.lammpstrj` remains the paired coordinate trajectory; MolStudio 0.8's `lammps_traj_data` type is rejected by its public loaders at runtime and is not advertised. Volume formats include crystallography (`mtz`, `sfcif`/`sf`); structure-factor CIF named `*.sf.cif` is detected ahead of the generic `.cif` route. A topology (`.psf`/`.prmtop`/`.top`) is deliberately *not* a viewer format. |
+| `src/shared/opens.ts` | The agent-open wire contract (`OpenRequest`, `parseOpenTarget`, …). Shared by both halves. Besides files and database structures it carries an ordered multi-path `sequence` request. Database sources are `pdb`, `alphafold`, `emdb` and `xray` (the last accepts `xray:` / `xray-density:` and loads `loadXrayDensity(id, { includeStructure: true })`), plus PubChem/CCD/SMILES/ESM Atlas. |
+| `src/shared/commands.ts` | The analysis wire contract (command/result envelopes, metric requirements, parsers) for `measure`, `align`, `analyze`, `interactions`, `fit`, `morph`, `docking` and `crosslinks`. No DOM, no cordis. |
 | `src/client/bytes.ts` | Fetches raw bytes from the host media route and gunzips them. |
-| `src/client/load.ts` | `loadIntoStudio`: routes a payload to `loadStructure`/`loadVolume`/`loadPdb`/…/`loadXrayDensity`/`loadMarkers`/`loadTrajectory`, and replaces a same-label object instead of stacking a duplicate. MTZ/SF-CIF files synthesize one volume per reflection channel under `<base> (2Fo-Fc)` / `(Fo-Fc)` / `(Anom)` / `(Map)` labels, and X-ray density produces `<ID>` plus `<ID> 2Fo-Fc` / `<ID> Fo-Fc`, so replacement matches those derived label+kind pairs rather than the file title. |
+| `src/client/load.ts` | `loadIntoStudio`: routes a payload to `loadStructure`/`loadVolume`/`loadPdb`/…/`loadXrayDensity`/`loadMarkers`/`loadTrajectory`/`loadStructureSequence`/`loadMolViewSpec`, and replaces a same-label object instead of stacking a duplicate. MTZ/SF-CIF files synthesize one volume per reflection channel under `<base> (2Fo-Fc)` / `(Fo-Fc)` / `(Anom)` / `(Map)` labels, and X-ray density produces `<ID>` plus `<ID> 2Fo-Fc` / `<ID> Fo-Fc`, so replacement matches those derived label+kind pairs rather than the file title. MolViewSpec imports track the returned `objectIds` per studio/path and remove only those before a reload. |
 | `src/client/studio.tsx` | `BioViewer`: renderer of an already-fetched payload; registers its studio so `bio_add` can stack further objects. |
 | `src/client/cmm.ts` | Pure, DOM-free `.cmm` parser producing `@molstudio/core`'s `MarkerSet[]`. |
 | `src/client/file-view.tsx` | The viewer's leaf components (`BioFileView`, `StructureTabView`, `BioNotice`). Every payload carries a `kind`, so there is one render path. |
@@ -278,6 +279,19 @@ These were read out of the installed `dsh-better-sidebar` and
    committed objects.
    Database-tab payload identities must stay stable across theme/parent renders:
    `BioViewer` intentionally uses a new payload identity as the file-reload signal.
+   **MolViewSpec cannot be replaced by label+kind.** One `.mvsj`/`.mvsx` import
+   can create several structures, volumes and labels whose labels come from the
+   spec, and `loadMolViewSpec` defaults to `clear: true`, which would erase the
+   user's other objects. `load.ts` therefore passes `clear: false` and records
+   the returned `objectIds` per studio + payload path; a reload removes those
+   exact ids (when still present) and imports again. `bio_add` and `bio_open`
+   both use this path. Tests with a real headless scene show the first import
+   can be followed by a structure sequence and that the tracking, not a title
+   guess, is what prevents duplicate objects. **Structure sequences** use
+   `kind: "sequence"` and remove only a same-title structure before
+   `loadStructureSequence`. Their frames are structure/molecule files only;
+   volumes and trajectories are rejected at queue time and again in the payload
+   builder.
 
 10. **`ctx.sidebarRight` is client-only, so an agent open needs a host route.**
     `@deepseek-ai/dsh-client-ui-sidebar-right`'s host half is literally
@@ -311,9 +325,18 @@ These were read out of the installed `dsh-better-sidebar` and
     `ctx.fs` follows the opposite rule on purpose: `registerFsRoutes` sits in the
     same effect as the other routes but reads the service **per request**, so a
     composition that mounts no filesystem backend still boots the plugin and only
-    the two file routes answer an error. Do not add `"fs"` to the `inject` list —
+    the filesystem routes answer an error. Do not add `"fs"` to the `inject` list —
     that would gate the whole host half (tools and open route included) on a
     backend the viewer does not need.
+    The **write** route must also pass the per-session sandbox policy as the
+    fifth `writeBytes` argument: `ctx.get("sandboxPolicy").resolve({ session })`
+    when `fs.sandboxMode` is defined (the same resolution the host's own fs tools
+    use). Omitting it makes the sandbox fall back to `resolve()` with no session,
+    i.e. the deployment/process cwd, so a session rooted in another workspace
+    gets `FS_SANDBOX_DENIED` even though the file is inside its own cwd. If a
+    confining fs is mounted without the policy service, answer `503` rather
+    than write under the wrong root. `FS_SANDBOX_DENIED` / `FS_PERMISSION_DENIED`
+    map to `403`; a missing session id still gets `400`.
 
 12. **Marker models are drawn by `@molstudio/core`, not by us — and that needs
     0.1.4.** Mol\* 5.13 genuinely has no public shape builder (`plugin.builders`
@@ -425,9 +448,10 @@ These were read out of the installed `dsh-better-sidebar` and
     the worker still speaks `downsample`/`downsampled` so a stale embedded worker
     is caught.
 
-14. **An analysis tool is a *round trip*, not a push.** `bio_measure` /
-    `bio_align` are the only tools that return numbers, and the numbers do not
-    exist on the host: the live `MolStudio` (with its wasm metrics engine) is
+14. **An analysis tool is a *round trip*, not a push.** `bio_measure`,
+    `bio_align`, `bio_analyze`, `bio_interactions`, `bio_fit`, `bio_morph`,
+    `bio_docking` and `bio_crosslinks` return results, and the results do not
+    exist on the host: the live `MolStudio` (with its wasm engines) is
     browser state. The shape is therefore: the tool calls
     `CommandRegistry.request()`, which mints an id, queues `{ kind, id, … }` and
     awaits a per-request promise; the client loop long-polls
@@ -452,6 +476,24 @@ These were read out of the installed `dsh-better-sidebar` and
     poll (with `null`) and every pending request (with `aborted`) so a closing
     tab cannot leave a tool waiting. A result POST that arrives after that is
     refused.
+
+    The extended commands keep the same 60 s budget and label addressing:
+    `analyze` resolves the metric's fixed role list (`sasa`/`pockets`/
+    `water-check` one structure, `volume` one volume, `waters`/`daq` structure +
+    volume); `interactions` resolves one structure, or receptor + ligand when a
+    ligand is supplied; `fit` resolves a volume and a structure-or-volume;
+    `morph` resolves two distinct structures. `docking` and `crosslinks` resolve
+    an existing structure and read a file by path **through the same host byte
+    route as the client's `readFile`** injected into the command loop — the host
+    never hands raw ligand/restraint bytes through a tool argument. Returned
+    arrays are deliberately bounded: 200 contacts, 20 pockets/peaks, 50 water
+    issues/crosslinks, 10 fit poses, 64 morph RMSDs, 32 docking poses, 24 SASA
+    groups/interfaces; truncation is reported with `*Truncated` fields. DAQ's
+    `perResidue*` typed arrays are omitted, not JSON-stringified. `bio_docking`
+    removes a previous ligand object with the same label+kind before loading,
+    except that it never removes the receptor itself. Tests in
+    `tests/agent-commands.test.ts` drive every analysis dispatch and the
+    docking/crosslinks file readers, and assert contact positions are stripped.
 
     The 0.4 `trajectory` metric runs `MolStudio.analyzeTrajectory(id, { refFrame: 0,
     maxFrames: 200, pairwise: false })` and projects the result into plain
@@ -533,8 +575,9 @@ the LLM map declarations move only `declare module` targets (we only import
 `ContentBlock`), and the Session directory readers affect a client entry point
 we never imported. The 0.4.0-rc.1 → 0.4.0-rc.2 guide (`v0.4.0-rc.1/` has no
 items; `v0.4.0-rc.2/` only changes POSIX mode to `0644` for new text files
-written through `write`, `apply_patch` and `ctx.fs.writeText`, and this plugin
-never writes files) reaches no surface here. The explicit second comparator is
+written through `write`, `apply_patch` and `ctx.fs.writeText`; this plugin now
+writes binary exports through `ctx.fs.writeBytes`, where that text-mode note
+does not apply) reaches no surface here. The explicit second comparator is
 required because a pre-release satisfies only a comparator set that names a
 pre-release of its own
 `[major,minor,patch]` tuple: `^0.3.0-rc.1` alone refuses `0.4.0-rc.1`, and a
@@ -579,7 +622,7 @@ React runtime swap and two registry facts worth pinning:
   `{ rejection: 401 | 403 | 503 }`). More importantly the webserver authorizes
   every route **before** its handler runs (`auth` defaults to `'required'`,
   `@deepseek-ai/dsh-host-webserver/src/index.ts:635-646`) and answers `401
-  unauthorized` itself. The five routes here therefore carry **no fence**: a
+  unauthorized` itself. The six routes here therefore carry **no fence**: a
   handler that runs was already admitted, and the old in-handler fence did not
   merely become redundant — it threw `TypeError` on **every** request, because
   the method it called was gone. `tests/host-tool.test.ts` and
@@ -692,6 +735,7 @@ Then, with the token exchanged for a cookie:
 | `GET /bioviewer/ls?sessionId=x` (cookie, no path) | resolves the session cwd |
 | `GET /bioviewer/file?sessionId=x&path=<file>` (cookie) | the file's bytes, `maxBytes`-bounded |
 | `GET /bioviewer/file?sessionId=x&path=<outside the workspace>` | an error envelope, never a silent empty body |
+| `POST /bioviewer/write?sessionId=x&filename=<name>` (cookie, bytes body) | `200`, writes one new file in that session's cwd; a collision gets a numbered name, and `GET` gets `405` |
 
 Kill the job afterwards, delete the temp home, and confirm the user's own GUI is
 untouched. Booting a *replacement* server for the user's GUI is never the goal —
@@ -727,6 +771,13 @@ touched.
   `VolumeFormat` also accepts `mtz` and `sfcif`, which its crystallography
   engine intercepts in `loadVolume`, and which Mol\* 5.14's volume registry
   also names). Verify against `node_modules/molstar` before adding one.
+- **`.data` is a deliberate LAMMPS mapping; `.cif` is not a dscif mapping.**
+  MolStudio's picker maps `data` / `lammps` / `lammpsdata` to `lammps_data`, and
+  standalone DensityServer CIF is exposed only as `.dscif`; a plain `.cif` stays
+  mmCIF. `.lammpstrj` remains the paired coordinate trajectory. MolStudio 0.8's
+  `StructureFormat` type lists `lammps_traj_data`, but both `loadStructure` and
+  `loadStructureSequence` reject that format string in the shipped scene wasm;
+  do not add it to the table until upstream makes it loadable.
 - **Styling is token-only.** Consume `--dsw-alias-*` / `--dsw-font-*` / `--ds-*`;
   no hardcoded colors. `tests/theme` does not exist here, so this is on review.
 - **`import type {} from "dsh-better-sidebar/client/service"`** is the only
@@ -788,12 +839,19 @@ touched.
   with a lost open is the failure mode this feature must never have).
 - `tests/agent-commands.test.ts` covers the analysis round trip: the shared
   parsers (an unrecognised command is dropped, not executed), the registry
-  pairing/timeout/eviction/dispose paths, both tool definitions checked with
+  pairing/timeout/eviction/dispose paths, all analysis tool definitions checked with
   `assertSupportedJsonSchema`, and the executor against a fake `CommandStudio`.
   It asserts the payload is small lossless JSON: projecting typed arrays through
   `JSON.stringify` would ship a `Float32Array` as an object keyed `"0"`, `"1"`, …
   and blow the tool result size for no gain. The `trajectory` metric case pins
   the frame cap, 512-point RMSF sampling and omission of the pairwise matrix.
+- `tests/fs-route.test.ts` drives the write route with a fake `ctx.fs`:
+  create-if-absent retry numbering, traversal rejection, method checking,
+  forwarding the session's resolved sandbox policy, fs denials → 403 and the
+  missing-policy-service refusal.
+  `tests/save-file.test.ts` pins the client `saveFile` prop's URL, Blob body and
+  host error envelope. The route is authenticated by the shell like every other
+  plugin route; never add an in-handler auth fence.
 
 ## Releasing
 

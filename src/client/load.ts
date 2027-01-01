@@ -31,10 +31,22 @@
  * — matched on label *and* kind, so replacing a marker set can never delete a
  * structure that merely shares its name.
  */
-import type { CoordinatesFormat, MarkerSet, TrajectoryModelFormat } from "@molstudio/core";
+import type {
+  CoordinatesFormat,
+  MarkerSet,
+  StructureFormat,
+  TrajectoryModelFormat,
+} from "@molstudio/core";
 import { isBinaryCifFile } from "../shared/formats";
 import type { StructureSource } from "../shared/opens";
-import type { BioViewerPayload, MarkersPayload, StructurePayload, TrajectoryPayload, ViewerPayload } from "./payload";
+import type {
+  BioViewerPayload,
+  MarkersPayload,
+  SequencePayload,
+  StructurePayload,
+  TrajectoryPayload,
+  ViewerPayload,
+} from "./payload";
 
 /**
  * The slice of one Mol* object this adapter reads: enough to key a replacement.
@@ -90,6 +102,17 @@ export interface StudioLike {
     model: { data: string | Uint8Array; label: string; format: TrajectoryModelFormat };
     coordinates: { data: string | Uint8Array; label: string; format: CoordinatesFormat };
   }): Promise<unknown>;
+  /** `MolStudio.loadMolViewSpec`: imports MolViewSpec v1 JSON or an `.mvsx` archive. */
+  loadMolViewSpec?(
+    input: string | Uint8Array,
+    options?: { clear?: boolean; label?: string },
+  ): Promise<{ readonly objectIds: readonly string[] }>;
+  /** `MolStudio.loadStructureSequence`: loads ordered structural frames as one object. */
+  loadStructureSequence?(options: {
+    frames: readonly { data: string | Uint8Array; label: string; format: StructureFormat }[];
+    label: string;
+    sort?: "natural" | "none";
+  }): Promise<void>;
 }
 
 /** One `TextDecoder` reused for every structure; `decode()` here is one-shot. */
@@ -97,6 +120,14 @@ const TEXT_DECODER = new TextDecoder();
 
 /** Replacement includes removal AND loading; queuing only the loader would race removal. */
 const pendingLoads = new WeakMap<StudioLike, Promise<unknown>>();
+
+/**
+ * Objects created by the last MolViewSpec import per studio and payload path.
+ * MolViewSpec archives can create several structures, volumes and labels with
+ * labels chosen by the spec, so neither a fixed title nor a label regex can
+ * identify what a reload should replace. The loader's object ids can.
+ */
+const molviewSpecObjects = new WeakMap<StudioLike, Map<string, readonly string[]>>();
 
 /**
  * The unwrapped `loadStructure` / `loadVolume` of a studio whose public methods
@@ -167,6 +198,8 @@ export function loadIntoStudio(studio: StudioLike, payload: ViewerPayload, signa
       await loadMarkerSets(studio, payload);
     } else if (payload.kind === "trajectory") {
       await loadTrajectoryEntry(studio, payload);
+    } else if (payload.kind === "sequence") {
+      await loadSequenceEntry(studio, payload);
     } else {
       await loadByteFile(studio, payload);
     }
@@ -254,6 +287,34 @@ async function loadByteFile(studio: StudioLike, payload: BioViewerPayload): Prom
     }
     await removeObjectsMatching(studio, [{ label: title, kind: "structure" }]);
     await studio.loadPymolSession({ data: bytes, label: title });
+    return;
+  }
+  if (format.kind === "molviewspec") {
+    if (studio.loadMolViewSpec === undefined) {
+      throw new Error(
+        `dsh-bioviewer: this Mol* studio cannot load MolViewSpec scenes — loadMolViewSpec() is missing, so "${title}" was not loaded.`,
+      );
+    }
+    const key = `${format.id}\u0000${payload.path}`;
+    const previous = molviewSpecObjects.get(studio)?.get(key);
+    if (previous !== undefined) {
+      const live = new Set(studio.getSnapshot?.().objects.map((object) => object.id) ?? []);
+      for (const id of previous) {
+        if (live.has(id)) await studio.remove?.(id);
+      }
+    }
+    // `clear` defaults to true in MolStudio 0.8, which is right for a fresh tab
+    // but wrong for `bio_add` and for reloading one tab beside the user's other
+    // objects. Removing the ids recorded by the previous import is the
+    // MolViewSpec-aware equivalent of the label+kind replacement used above.
+    molviewSpecObjects.get(studio)?.delete(key);
+    const result = await studio.loadMolViewSpec(payload.bytes, { clear: false, label: title });
+    let tracked = molviewSpecObjects.get(studio);
+    if (tracked === undefined) {
+      tracked = new Map();
+      molviewSpecObjects.set(studio, tracked);
+    }
+    tracked.set(key, [...result.objectIds]);
     return;
   }
   if (format.molstarFormat === "") {
@@ -384,6 +445,21 @@ async function loadTrajectoryEntry(studio: StudioLike, payload: TrajectoryPayloa
   await studio.loadTrajectory({
     model: payload.model,
     coordinates: payload.coordinates,
+  });
+}
+
+/** The `kind: "sequence"` route: ordered frames merged by MolStudio. */
+async function loadSequenceEntry(studio: StudioLike, payload: SequencePayload): Promise<void> {
+  if (studio.loadStructureSequence === undefined) {
+    throw new Error(
+      `dsh-bioviewer: this Mol* studio cannot load structure sequences — loadStructureSequence() is missing, so "${payload.title}" was not loaded.`,
+    );
+  }
+  await removeObjectsMatching(studio, [{ label: payload.title, kind: "structure" }]);
+  await studio.loadStructureSequence({
+    frames: payload.frames,
+    label: payload.title,
+    ...(payload.sort === undefined ? {} : { sort: payload.sort }),
   });
 }
 

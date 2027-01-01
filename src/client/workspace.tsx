@@ -31,6 +31,7 @@ import type { StudioWorkspaceHandle, WorkspaceTabSpec } from "@molstudio/react";
 import type { MolStudio } from "@molstudio/core";
 import { STUDIO_OPTIONS } from "./engines";
 import { createDshFileProvider } from "./file-provider";
+import { createDshSaveFile } from "./save-file";
 import { CloseIcon, ErrorIcon } from "./icons";
 import { installStudioLoadGuard } from "./load";
 import { useViewerLocale } from "./use-locale";
@@ -71,6 +72,7 @@ export function BioWorkspace({ sessionId }: BioWorkspaceProps): ReactElement {
   const theme = useViewerTheme();
   const [error, setError] = useState<string | null>(null);
   const fileProvider = useMemo(() => createDshFileProvider({ sessionId }), [sessionId]);
+  const saveFile = useMemo(() => createDshSaveFile({ sessionId }), [sessionId]);
   // The seeded tab exists only until the first object arrives; it is closed by
   // the registry's first `addTab`, which keeps "one object, one tab" true for
   // agent opens without leaving a blank tab beside the first one.
@@ -135,6 +137,7 @@ export function BioWorkspace({ sessionId }: BioWorkspaceProps): ReactElement {
         locale={locale}
         onLocaleChange={onLocaleChange}
         fileProvider={fileProvider}
+        saveFile={saveFile}
         studioOptions={STUDIO_OPTIONS}
         onTabReady={handleTabReady}
         onTabClosed={handleTabClosed}

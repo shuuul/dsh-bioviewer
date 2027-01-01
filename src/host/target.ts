@@ -18,11 +18,13 @@
 import { isAbsolute, resolve } from "node:path";
 import { detectBioFile } from "../shared/formats";
 import {
+  MAX_SEQUENCE_FILES,
   parseOpenTarget,
   structureTitle,
   unsupportedPathReason,
   type OpenMode,
   type OpenRequest,
+  type SequenceSort,
 } from "../shared/opens";
 
 /** One resolved `bio_open` target: the wire request plus the tool's reply fields. */
@@ -34,6 +36,14 @@ export interface ResolvedOpen {
   /** Canonical target text: the absolute path, or `source:ID`. */
   readonly target: string;
   /** The title the sidebar tab uses. */
+  readonly title: string;
+}
+
+/** One resolved `bio_sequence` call: the merged-frame request plus its paths. */
+export interface ResolvedSequence {
+  readonly kind: "sequence";
+  readonly request: OpenRequest;
+  readonly paths: readonly string[];
   readonly title: string;
 }
 
@@ -87,6 +97,59 @@ export function resolveOpen(
     kind: "file",
     request: { kind: "file", mode, path: absolute, title: resolvedTitle, formatId: detected.format.id },
     target: absolute,
+    title: resolvedTitle,
+  };
+}
+
+/**
+ * Validate and resolve the ordered structural frames for `bio_sequence`.
+ *
+ * Only structure/molecule formats can be sequence frames: volumes, trajectories
+ * and MolViewSpec scenes have their own loaders, and silently skipping one
+ * would make the result look complete while a frame was missing.
+ */
+export function resolveSequence(
+  paths: readonly string[],
+  title: string | undefined,
+  cwd: string | undefined,
+  mode: OpenMode,
+  sort?: SequenceSort,
+): ResolvedSequence {
+  if (paths.length === 0) throw new Error("bio_sequence: at least one path is required.");
+  if (paths.length > MAX_SEQUENCE_FILES) {
+    throw new Error(`bio_sequence: at most ${MAX_SEQUENCE_FILES} frames per call.`);
+  }
+  const resolved: string[] = [];
+  let firstName = "";
+  for (const path of paths) {
+    if (path.trim() === "") throw new Error("bio_sequence: a frame path is empty.");
+    const absolute = absolutePathOf(path, cwd);
+    const detected = detectBioFile(absolute);
+    if (detected === undefined) {
+      throw new Error(
+        unsupportedPathReason(absolute) ?? `"${absolute}" is not a supported biomolecular file`,
+      );
+    }
+    if (detected.format.kind !== "structure" && detected.format.kind !== "molecule") {
+      throw new Error(
+        `"${absolute}" is ${detected.format.label}; bio_sequence only accepts structure or molecule files.`,
+      );
+    }
+    if (firstName === "") firstName = detected.baseName;
+    resolved.push(absolute);
+  }
+  const asked = title !== undefined && title.trim() !== "" ? title : undefined;
+  const resolvedTitle = asked ?? `${firstName} sequence`;
+  return {
+    kind: "sequence",
+    request: {
+      kind: "sequence",
+      mode,
+      paths: resolved,
+      title: resolvedTitle,
+      ...(sort === undefined ? {} : { sort }),
+    },
+    paths: resolved,
     title: resolvedTitle,
   };
 }

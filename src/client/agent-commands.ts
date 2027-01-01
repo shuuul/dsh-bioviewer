@@ -23,15 +23,27 @@
  */
 import type {
   ComparisonMetricsResult,
+  CrosslinksEvaluationResult,
+  DaqMetricsResult,
+  DetectInteractionsOptions,
+  DetectPocketsResult,
+  FindWatersResult,
+  FitToMapResult,
   GeometryMetricsResult,
   HalfMapFscResult,
+  InteractionsState,
+  LoadDockingPosesResult,
   MapModelMetricsResult,
+  MorphStructuresResult,
   PredictionMetricsResult,
+  StructureSasaResult,
   SuperpositionResult,
   TrajectoryAnalysisOptions,
   TrajectoryAnalysisResult,
+  VolumeMeasureSummary,
 } from "@molstudio/core";
 import {
+  ANALYZE_REQUIREMENTS,
   commandFailure,
   commandSuccess,
   MEASURE_REQUIREMENTS,
@@ -39,10 +51,16 @@ import {
   TRAJECTORY_ANALYSIS_MAX_FRAMES,
   TRAJECTORY_ANALYSIS_MAX_PROFILE_POINTS,
   type AlignCommand,
+  type AnalyzeCommand,
   type CommandJson,
   type CommandPayload,
   type CommandResult,
+  type CrosslinksCommand,
+  type DockingCommand,
+  type FitCommand,
+  type InteractionsCommand,
   type MeasureCommand,
+  type MorphCommand,
   type StudioCommand,
 } from "../shared/commands";
 import {
@@ -51,12 +69,19 @@ import {
   type StudioObjectMatch,
   type StudioObjectSummary,
 } from "./load";
+import { detectBioFile } from "../shared/formats";
 import { latestStudio } from "./studios";
 import { pluginRouteUrl } from "./transport";
 
 /** Our host routes, written without a leading slash (see `./transport.ts`). */
 export const COMMAND_ROUTE = "bioviewer/command";
 export const RESULT_ROUTE = "bioviewer/result";
+
+/** Raw file reader injected for commands that load ligand/crosslink files by path. */
+export type CommandReadFile = (
+  path: string,
+  signal?: AbortSignal,
+) => Promise<{ readonly bytes: Uint8Array; readonly gzip: boolean }>;
 
 /**
  * The slice of `MolStudio` 0.4 the executor drives.
@@ -91,6 +116,73 @@ export interface CommandStudio {
   ): Promise<TrajectoryAnalysisResult>;
   /** Present on a real `MolStudio`; used only for the atom counts in `bio_align`. */
   getAtoms?(objectId: string): { readonly count: number };
+  measureStructureSasa?(
+    structureId: string,
+    options?: { probeRadiusA?: number; nPoints?: number; includeWater?: boolean; includeHydrogens?: boolean },
+  ): Promise<StructureSasaResult>;
+  measureVolume?(
+    volumeId: string,
+    options?: { isoSigma?: number; isoAbsolute?: number; proteinDensityDaPerA3?: number },
+  ): Promise<VolumeMeasureSummary>;
+  detectPockets?(
+    structureId: string,
+    options?: { gridSpacingA?: number; probeRadiusA?: number; minBurial?: number; minVolumeA3?: number; maxPockets?: number; showMarkers?: boolean },
+  ): Promise<DetectPocketsResult>;
+  findWaters?(
+    structureId: string,
+    volumeId: string,
+    options?: { sigmaThreshold?: number; minDistA?: number; maxDistA?: number; minPeakSepA?: number; maxPeaks?: number; showMarkers?: boolean },
+  ): Promise<FindWatersResult>;
+  checkWaters?(
+    structureId: string,
+    options?: { maxBFactor?: number; minDistA?: number; maxHBondDistA?: number; volumeId?: string; minSigma?: number },
+  ): Promise<{
+    structureId: string;
+    volumeId?: string;
+    totalWaters: number;
+    flaggedCount: number;
+    meanBFactor: number | null;
+    issues: readonly {
+      chain: string;
+      residueNumber: number;
+      residueName: string;
+      position: readonly number[];
+      bFactor: number | null;
+      nearestDistA: number | null;
+      nearestPolarDistA: number | null;
+      densitySigma: number | null;
+      flags: readonly string[];
+    }[];
+  }>;
+  evaluateDaqMetrics?(structureId: string, volumeId: string): Promise<DaqMetricsResult>;
+  detectInteractions?(id: string, options?: DetectInteractionsOptions): Promise<InteractionsState>;
+  detectDockingInteractions?(
+    receptorId: string,
+    ligandId: string,
+    options?: DetectInteractionsOptions,
+  ): Promise<InteractionsState>;
+  fitToMap?(
+    referenceVolumeId: string,
+    targetId: string,
+    options?: { applyBest?: boolean },
+  ): Promise<FitToMapResult>;
+  morphStructures?(
+    structureIds: readonly string[],
+    options?: { frames?: number; method?: "corkscrew" | "linear"; easing?: "sine" | "linear"; label?: string },
+  ): Promise<MorphStructuresResult>;
+  loadDockingPoses?(options: {
+    data: string | Uint8Array;
+    label: string;
+    format?: "pdbqt" | "sdf";
+    receptorId?: string;
+    showInteractions?: boolean;
+  }): Promise<LoadDockingPosesResult>;
+  loadCrosslinks?(
+    structureId: string,
+    input: string,
+    options?: { maxDistanceA?: number; label?: string; showMarkers?: boolean },
+  ): Promise<CrosslinksEvaluationResult>;
+  remove?(id: string): Promise<void>;
 }
 
 /**
@@ -197,12 +289,28 @@ function objectsPayload(resolved: readonly ResolvedObject[]): CommandJson {
 export async function executeCommand(
   studio: CommandStudio | undefined,
   command: StudioCommand,
+  readFile?: CommandReadFile,
 ): Promise<CommandResult> {
   try {
     if (studio === undefined) return commandFailure(command.id, "no-client", NO_STUDIO_MESSAGE);
-    return command.kind === "measure"
-      ? await executeMeasure(studio, command)
-      : await executeAlign(studio, command);
+    switch (command.kind) {
+      case "measure":
+        return await executeMeasure(studio, command);
+      case "align":
+        return await executeAlign(studio, command);
+      case "analyze":
+        return await executeAnalyze(studio, command);
+      case "interactions":
+        return await executeInteractions(studio, command);
+      case "fit":
+        return await executeFit(studio, command);
+      case "morph":
+        return await executeMorph(studio, command);
+      case "docking":
+        return await executeDocking(studio, command, readFile);
+      case "crosslinks":
+        return await executeCrosslinks(studio, command, readFile);
+    }
   } catch (error) {
     return commandFailure(
       command.id,
@@ -357,6 +465,506 @@ async function executeAlign(studio: CommandStudio, command: AlignCommand): Promi
     },
     method,
     results: mapped,
+  });
+}
+
+/** Cap on returned interaction contacts; the engine may keep many more. */
+const INTERACTION_CONTACT_LIMIT = 200;
+/** Caps on the larger analysis arrays so the result stays valid command JSON. */
+const ANALYSIS_ARRAY_LIMIT = 24;
+const POCKET_LIMIT = 20;
+const FIT_POSE_LIMIT = 10;
+const MORPH_RMSD_LIMIT = 64;
+const DOCKING_POSE_LIMIT = 32;
+const CROSSLINK_LIMIT = 50;
+
+async function executeAnalyze(studio: CommandStudio, command: AnalyzeCommand): Promise<CommandResult> {
+  const requirement = ANALYZE_REQUIREMENTS[command.metric];
+  if (command.labels.length !== requirement.kinds.length) {
+    return commandFailure(
+      command.id,
+      "bad-request",
+      `${command.metric} needs exactly ${requirement.kinds.length} label(s); got ${command.labels.length}.`,
+    );
+  }
+  const resolved: ResolvedObject[] = [];
+  for (let index = 0; index < command.labels.length; index += 1) {
+    const requested = command.labels[index]!;
+    const expectedKind = requirement.kinds[index]!;
+    const match = resolveStudioObject(studio, requested, expectedKind);
+    if (!match.ok) return lookupFailure(studio, command, requested, expectedKind, match);
+    resolved.push({ role: requirement.roles[index]!, requested, object: match.object });
+  }
+
+  let values: CommandPayload;
+  switch (command.metric) {
+    case "sasa": {
+      const measure = studio.measureStructureSasa;
+      if (measure === undefined) return missingMethod(command, "measureStructureSasa");
+      const result = await measure.call(studio, resolved[0]!.object.id);
+      values = {
+        totalA2: result.totalA2,
+        polarA2: result.polarA2,
+        apolarA2: result.apolarA2,
+        probeRadiusA: result.probeRadiusA,
+        nPoints: result.nPoints,
+        atomCount: result.atomCount,
+        groupsTotal: result.groups.length,
+        groups: result.groups.slice(0, ANALYSIS_ARRAY_LIMIT).map((group) => ({
+          groupId: group.groupId,
+          label: group.label,
+          kind: group.kind,
+          totalA2: group.totalA2,
+          polarA2: group.polarA2,
+          apolarA2: group.apolarA2,
+          isolatedA2: group.isolatedA2,
+          atomCount: group.atomCount,
+        })),
+        groupsTruncated: result.groups.length > ANALYSIS_ARRAY_LIMIT,
+        interfacesTotal: result.interfaces.length,
+        interfaces: result.interfaces.slice(0, ANALYSIS_ARRAY_LIMIT).map((entry) => ({
+          groupA: entry.groupA,
+          groupB: entry.groupB,
+          labelA: entry.labelA,
+          labelB: entry.labelB,
+          bsaA2: entry.bsaA2,
+          deltaSasaA2: entry.deltaSasaA2,
+          buriedAA2: entry.buriedAA2,
+          buriedBA2: entry.buriedBA2,
+        })),
+        interfacesTruncated: result.interfaces.length > ANALYSIS_ARRAY_LIMIT,
+        // perResidueA2 is deliberately omitted: a large complex has one number
+        // per residue, and the totals/groups are the actionable summary.
+      };
+      break;
+    }
+    case "volume": {
+      const measure = studio.measureVolume;
+      if (measure === undefined) return missingMethod(command, "measureVolume");
+      const result = await measure.call(studio, resolved[0]!.object.id);
+      values = {
+        volumeId: result.volumeId,
+        isoSigma: result.isoSigma,
+        isoAbsolute: result.isoAbsolute,
+        voxelCount: result.voxelCount,
+        totalVoxels: result.totalVoxels,
+        voxelVolumeA3: result.voxelVolumeA3,
+        volumeA3: result.volumeA3,
+        surfaceAreaA2: result.surfaceAreaA2,
+        integratedDensity: result.integratedDensity,
+        proteinDensityDaPerA3: result.proteinDensityDaPerA3,
+        estimatedMwKda: result.estimatedMwKda,
+      };
+      break;
+    }
+    case "pockets": {
+      const detect = studio.detectPockets;
+      if (detect === undefined) return missingMethod(command, "detectPockets");
+      const result = await detect.call(studio, resolved[0]!.object.id);
+      values = {
+        spacingA: result.spacingA,
+        markerObjectId: result.markerObjectId ?? null,
+        pocketsTotal: result.pockets.length,
+        pocketsTruncated: result.pockets.length > POCKET_LIMIT,
+        pockets: result.pockets.slice(0, POCKET_LIMIT).map((pocket) => ({
+          rank: pocket.rank,
+          volumeA3: pocket.volumeA3,
+          center: [...pocket.center],
+          radiusA: pocket.radiusA,
+          enclosure: pocket.enclosure,
+          hydrophobicFraction: pocket.hydrophobicFraction,
+          druggability: pocket.druggability,
+          voxelCount: pocket.voxelCount,
+          liningResiduesTotal: pocket.liningResidues.length,
+          liningResidues: pocket.liningResidues.slice(0, ANALYSIS_ARRAY_LIMIT).map((residue) => ({
+            chain: residue.chain,
+            residueName: residue.residueName,
+            residueNumber: residue.residueNumber,
+            insertionCode: residue.insertionCode ?? null,
+            residueIndex: residue.residueIndex,
+          })),
+        })),
+      };
+      break;
+    }
+    case "waters": {
+      const find = studio.findWaters;
+      if (find === undefined) return missingMethod(command, "findWaters");
+      const result = await find.call(studio, resolved[0]!.object.id, resolved[1]!.object.id);
+      values = {
+        mapMean: result.mapMean,
+        mapSigma: result.mapSigma,
+        markerObjectId: result.markerObjectId ?? null,
+        peaksTotal: result.peaks.length,
+        peaksTruncated: result.peaks.length > POCKET_LIMIT,
+        peaks: result.peaks.slice(0, POCKET_LIMIT).map((peak) => ({
+          rank: peak.rank,
+          position: [...peak.position],
+          value: peak.value,
+          sigma: peak.sigma,
+          nearestDistA: peak.nearestDistA,
+          nearestAtomLabel: peak.nearestAtomLabel,
+        })),
+      };
+      break;
+    }
+    case "water-check": {
+      const check = studio.checkWaters;
+      if (check === undefined) return missingMethod(command, "checkWaters");
+      const result = await check.call(studio, resolved[0]!.object.id);
+      values = {
+        structureId: result.structureId,
+        volumeId: result.volumeId ?? null,
+        totalWaters: result.totalWaters,
+        flaggedCount: result.flaggedCount,
+        meanBFactor: result.meanBFactor,
+        issuesTotal: result.issues.length,
+        issuesTruncated: result.issues.length > CROSSLINK_LIMIT,
+        issues: result.issues.slice(0, CROSSLINK_LIMIT).map((issue) => ({
+          chain: issue.chain,
+          residueNumber: issue.residueNumber,
+          residueName: issue.residueName,
+          position: [...issue.position],
+          bFactor: issue.bFactor,
+          nearestDistA: issue.nearestDistA,
+          nearestPolarDistA: issue.nearestPolarDistA,
+          densitySigma: issue.densitySigma,
+          flags: [...issue.flags],
+        })),
+      };
+      break;
+    }
+    case "daq": {
+      const evaluate = studio.evaluateDaqMetrics;
+      if (evaluate === undefined) return missingMethod(command, "evaluateDaqMetrics");
+      const result = await evaluate.call(studio, resolved[0]!.object.id, resolved[1]!.object.id);
+      values = {
+        mode: result.mode,
+        backend: result.backend,
+        adapterName: result.adapterName,
+        pointCount: result.pointCount,
+        halfWindow: result.halfWindow,
+        radius: result.radius,
+        daqAaMean: result.daqAaMean,
+        daqAaMedian: result.daqAaMedian,
+        daqCaMean: result.daqCaMean,
+        daqCaMedian: result.daqCaMedian,
+        daqSsMean: result.daqSsMean,
+        daqSsMedian: result.daqSsMedian,
+        scoredResidues: result.scoredResidues,
+        elapsedMs: result.elapsedMs,
+      };
+      break;
+    }
+  }
+  if (values === undefined) {
+    return commandFailure(command.id, "bad-request", `Unknown analysis "${String(command.metric)}".`);
+  }
+  return commandSuccess(command.id, {
+    metric: command.metric,
+    objects: objectsPayload(resolved),
+    values,
+  });
+}
+
+async function executeInteractions(
+  studio: CommandStudio,
+  command: InteractionsCommand,
+): Promise<CommandResult> {
+  const target = resolveStudioObject(studio, command.target, "structure");
+  if (!target.ok) return lookupFailure(studio, command, command.target, "structure", target);
+  const options: DetectInteractionsOptions = {};
+  if (command.scope !== undefined) options.scope = command.scope;
+  if (command.kinds !== undefined) options.kinds = [...command.kinds];
+  if (command.maxInteractions !== undefined) options.maxInteractions = command.maxInteractions;
+
+  const resolved: ResolvedObject[] = [
+    { role: "receptor", requested: command.target, object: target.object },
+  ];
+  let state: InteractionsState;
+  if (command.ligand !== undefined) {
+    const ligand = resolveStudioObject(studio, command.ligand, "structure");
+    if (!ligand.ok) return lookupFailure(studio, command, command.ligand, "structure", ligand);
+    resolved.push({ role: "ligand", requested: command.ligand, object: ligand.object });
+    const detect = studio.detectDockingInteractions;
+    if (detect === undefined) return missingMethod(command, "detectDockingInteractions");
+    state = await detect.call(studio, target.object.id, ligand.object.id, options);
+  } else {
+    const detect = studio.detectInteractions;
+    if (detect === undefined) return missingMethod(command, "detectInteractions");
+    state = await detect.call(studio, target.object.id, options);
+  }
+  return commandSuccess(command.id, {
+    objects: objectsPayload(resolved),
+    interactions: interactionsSummary(state),
+  });
+}
+
+/** Project the live interaction state into bounded, location-free JSON. */
+function interactionsSummary(state: InteractionsState): CommandPayload {
+  const contacts = state.contacts.slice(0, INTERACTION_CONTACT_LIMIT);
+  return {
+    objectId: state.objectId,
+    receptorId: state.receptorId ?? null,
+    scope: state.scope,
+    visible: state.visible,
+    showLabels: state.showLabels,
+    enabledKinds: [...state.enabledKinds],
+    counts: { ...state.counts },
+    totalContacts: state.contacts.length,
+    contactsTruncated: state.contacts.length > INTERACTION_CONTACT_LIMIT,
+    contacts: contacts.map((contact) => ({
+      id: contact.id,
+      kind: contact.kind,
+      subtype: contact.subtype ?? null,
+      distanceA: contact.distance,
+      angleDeg: contact.angleDeg ?? null,
+      a: {
+        chain: contact.a.chain,
+        residueName: contact.a.residueName,
+        residueNumber: contact.a.residueNumber,
+        atomName: contact.a.atomName,
+        residueIndex: contact.a.residueIndex,
+      },
+      b: {
+        chain: contact.b.chain,
+        residueName: contact.b.residueName,
+        residueNumber: contact.b.residueNumber,
+        atomName: contact.b.atomName,
+        residueIndex: contact.b.residueIndex,
+      },
+    })),
+  };
+}
+
+async function executeFit(studio: CommandStudio, command: FitCommand): Promise<CommandResult> {
+  const volume = resolveStudioObject(studio, command.volume, "volume");
+  if (!volume.ok) return lookupFailure(studio, command, command.volume, "volume", volume);
+  const target = resolveStructureOrVolume(studio, command.target);
+  if (!target.ok) return lookupFailure(studio, command, command.target, "structure or volume", target);
+  const fit = studio.fitToMap;
+  if (fit === undefined) return missingMethod(command, "fitToMap");
+  const applyBest = command.applyBest ?? true;
+  const result = await fit.call(studio, volume.object.id, target.object.id, { applyBest });
+  return commandSuccess(command.id, {
+    objects: objectsPayload([
+      { role: "volume", requested: command.volume, object: volume.object },
+      { role: "target", requested: command.target, object: target.object },
+    ]),
+    applyBest,
+    result: {
+      backend: result.backend,
+      adapterName: result.adapterName,
+      gridDim: result.gridDim,
+      rotationCount: result.rotationCount,
+      elapsedMs: result.elapsedMs,
+      posesTotal: result.poses.length,
+      posesTruncated: result.poses.length > FIT_POSE_LIMIT,
+      poses: result.poses.slice(0, FIT_POSE_LIMIT).map((pose) => ({
+        rank: pose.rank,
+        euler: [...pose.euler],
+        translation: [...pose.translation],
+        matrix: [...pose.matrix],
+        score: pose.score,
+        zScore: pose.zScore,
+        cc: pose.cc,
+        pcc: pose.pcc,
+        overlap: pose.overlap,
+      })),
+    },
+  });
+}
+
+function resolveStructureOrVolume(
+  studio: Pick<CommandStudio, "getSnapshot">,
+  label: string,
+): StudioObjectMatch {
+  const asStructure = resolveStudioObject(studio, label, "structure");
+  const asVolume = resolveStudioObject(studio, label, "volume");
+  if (asStructure.ok && asVolume.ok) {
+    return { ok: false, reason: "ambiguous", candidates: [asStructure.object, asVolume.object] };
+  }
+  if (asStructure.ok) return asStructure;
+  if (asVolume.ok) return asVolume;
+  if (asStructure.reason === "unavailable" || asVolume.reason === "unavailable") {
+    return { ok: false, reason: "unavailable", candidates: [] };
+  }
+  const candidates = [...new Map(
+    [...asStructure.candidates, ...asVolume.candidates].map((object) => [object.id, object]),
+  ).values()];
+  if (asStructure.reason === "wrong-kind" && asVolume.reason === "wrong-kind") {
+    return { ok: false, reason: "wrong-kind", candidates };
+  }
+  if (asStructure.reason === "ambiguous" || asVolume.reason === "ambiguous") {
+    return { ok: false, reason: "ambiguous", candidates };
+  }
+  return asStructure.reason === "missing" ? asVolume : asStructure;
+}
+
+async function executeMorph(studio: CommandStudio, command: MorphCommand): Promise<CommandResult> {
+  const from = resolveStudioObject(studio, command.from, "structure");
+  if (!from.ok) return lookupFailure(studio, command, command.from, "structure", from);
+  const to = resolveStudioObject(studio, command.to, "structure");
+  if (!to.ok) return lookupFailure(studio, command, command.to, "structure", to);
+  const morph = studio.morphStructures;
+  if (morph === undefined) return missingMethod(command, "morphStructures");
+  const options: { frames?: number; method?: "corkscrew" | "linear"; easing?: "sine" | "linear"; label?: string } = {};
+  if (command.frames !== undefined) options.frames = command.frames;
+  if (command.method !== undefined) options.method = command.method;
+  if (command.easing !== undefined) options.easing = command.easing;
+  if (command.label !== undefined) options.label = command.label;
+  const result = await morph.call(studio, [from.object.id, to.object.id], options);
+  return commandSuccess(command.id, {
+    objects: objectsPayload([
+      { role: "from", requested: command.from, object: from.object },
+      { role: "to", requested: command.to, object: to.object },
+    ]),
+    result: {
+      objectId: result.objectId,
+      label: result.label,
+      frameCount: result.frameCount,
+      matchedAtoms: result.matchedAtoms,
+      matchedResidues: result.matchedResidues,
+      pairRmsdsTotal: result.pairRmsds.length,
+      pairRmsdsTruncated: result.pairRmsds.length > MORPH_RMSD_LIMIT,
+      pairRmsds: result.pairRmsds.slice(0, MORPH_RMSD_LIMIT),
+      method: result.method,
+      backend: result.backend,
+      elapsedMs: result.elapsedMs,
+    },
+  });
+}
+
+async function executeDocking(
+  studio: CommandStudio,
+  command: DockingCommand,
+  readFile?: CommandReadFile,
+): Promise<CommandResult> {
+  if (readFile === undefined) {
+    return commandFailure(command.id, "unsupported", "This host cannot read the ligand file for docking.");
+  }
+  const receptor = resolveStudioObject(studio, command.receptor, "structure");
+  if (!receptor.ok) return lookupFailure(studio, command, command.receptor, "structure", receptor);
+  const load = studio.loadDockingPoses;
+  if (load === undefined) return missingMethod(command, "loadDockingPoses");
+  const detected = detectBioFile(command.ligand);
+  const format = command.format
+    ?? (detected?.format.id === "pdbqt" || detected?.format.id === "sdf" ? detected.format.id : undefined);
+  if (format === undefined) {
+    return commandFailure(
+      command.id,
+      "bad-request",
+      `"${command.ligand}" is not a PDBQT or SDF docking-pose file; pass format to override.`,
+    );
+  }
+  const read = await readFile(command.ligand);
+  const label = command.label?.trim() || `Docking: ${detected?.baseName ?? command.ligand}`;
+  // Replacement is label+kind, exactly like the structure/volume loaders.
+  // The receptor itself is never removed even if a caller picks its label.
+  if (studio.remove !== undefined) {
+    for (const object of [...studio.getSnapshot().objects]) {
+      if (object.id === receptor.object.id) continue;
+      if (object.label === label && (object.kind === undefined || object.kind === "structure")) {
+        await studio.remove(object.id);
+      }
+    }
+  }
+  const result = await load.call(studio, {
+    data: new TextDecoder().decode(read.bytes),
+    label,
+    format,
+    receptorId: receptor.object.id,
+    showInteractions: command.showInteractions ?? true,
+  });
+  return commandSuccess(command.id, {
+    objects: objectsPayload([
+      { role: "receptor", requested: command.receptor, object: receptor.object },
+      {
+        role: "ligand",
+        requested: command.ligand,
+        object: { id: result.objectId, label: result.label, kind: "structure" },
+      },
+    ]),
+    result: {
+      objectId: result.objectId,
+      label: result.label,
+      format: result.format,
+      posesTotal: result.poses.length,
+      posesTruncated: result.poses.length > DOCKING_POSE_LIMIT,
+      poses: result.poses.slice(0, DOCKING_POSE_LIMIT).map((pose) => ({
+        index: pose.index,
+        rank: pose.rank,
+        name: pose.name,
+        affinityKcalMol: pose.affinityKcalMol,
+        rmsdLb: pose.rmsdLb,
+        rmsdUb: pose.rmsdUb,
+        cnnScore: pose.cnnScore,
+        cnnAffinity: pose.cnnAffinity,
+      })),
+      interactions: result.interactions === null ? null : interactionsSummary(result.interactions),
+    },
+  });
+}
+
+async function executeCrosslinks(
+  studio: CommandStudio,
+  command: CrosslinksCommand,
+  readFile?: CommandReadFile,
+): Promise<CommandResult> {
+  if (readFile === undefined) {
+    return commandFailure(command.id, "unsupported", "This host cannot read the crosslink restraint file.");
+  }
+  const structure = resolveStudioObject(studio, command.structure, "structure");
+  if (!structure.ok) return lookupFailure(studio, command, command.structure, "structure", structure);
+  const load = studio.loadCrosslinks;
+  if (load === undefined) return missingMethod(command, "loadCrosslinks");
+  const read = await readFile(command.path);
+  const result = await load.call(studio, structure.object.id, new TextDecoder().decode(read.bytes), {
+    ...(command.maxDistanceA === undefined ? {} : { maxDistanceA: command.maxDistanceA }),
+    ...(command.label === undefined ? {} : { label: command.label }),
+    ...(command.showMarkers === undefined ? {} : { showMarkers: command.showMarkers }),
+  });
+  return commandSuccess(command.id, {
+    objects: objectsPayload([
+      { role: "structure", requested: command.structure, object: structure.object },
+    ]),
+    result: {
+      structureId: result.structureId,
+      label: result.label,
+      maxDistanceA: result.maxDistanceA,
+      total: result.total,
+      resolved: result.resolved,
+      unresolved: result.unresolved,
+      satisfied: result.satisfied,
+      violated: result.violated,
+      violationRatePct: result.violationRatePct,
+      meanDistanceA: result.meanDistanceA,
+      maxObservedDistanceA: result.maxObservedDistanceA,
+      markerObjectId: result.markerObjectId ?? null,
+      linksTotal: result.links.length,
+      linksTruncated: result.links.length > CROSSLINK_LIMIT,
+      links: result.links.slice(0, CROSSLINK_LIMIT).map((link) => ({
+        index: link.index,
+        label: link.label,
+        a: {
+          modelNumber: link.a.modelNumber ?? null,
+          chain: link.a.chain,
+          residueNumber: link.a.residueNumber,
+          insertionCode: link.a.insertionCode ?? null,
+          atomName: link.a.atomName,
+        },
+        b: {
+          modelNumber: link.b.modelNumber ?? null,
+          chain: link.b.chain,
+          residueNumber: link.b.residueNumber,
+          insertionCode: link.b.insertionCode ?? null,
+          atomName: link.b.atomName,
+        },
+        distanceA: link.distanceA,
+        maxDistanceA: link.maxDistanceA,
+        satisfied: link.satisfied,
+      })),
+    },
   });
 }
 
@@ -727,6 +1335,8 @@ export interface AgentCommandLoopOptions {
   readonly subscribeSession: (listener: () => void) => () => void;
   /** The live studio for a session; defaults to the newest registered one. */
   readonly getStudio?: (sessionId: string) => StudioLike | undefined;
+  /** Raw reader for commands that reference ligand/restraint files by path. */
+  readonly readFile?: CommandReadFile;
   readonly fetchImpl?: typeof fetch;
   readonly routeUrl?: (route: string) => string;
   /** Reports transport failures; the loop keeps running. */
@@ -831,7 +1441,7 @@ export function startAgentCommands(options: AgentCommandLoopOptions): () => void
         });
         backoff = 0;
         if (command !== null) {
-          const result = await executeCommand(readStudio(current), command);
+          const result = await executeCommand(readStudio(current), command, options.readFile);
           // The POST is tied to the loop, not to the poll: a session switch
           // aborts the poll on purpose, but the answer to a command we already
           // received is still worth delivering.

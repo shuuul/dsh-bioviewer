@@ -1344,7 +1344,9 @@ describe("ADVERSARIAL (label, kind) replacement key", () => {
     // matches may be replaced.
     const checked: string[] = [];
     for (const format of BIO_FORMATS) {
-      if (format.kind === "markers" || format.kind === "trajectory") continue; // never reaches the bytes route
+      if (format.kind === "markers" || format.kind === "trajectory" || format.kind === "molviewspec") {
+        continue; // never reaches the structure/volume bytes route
+      }
       const expected = format.kind === "volume" ? "volume" : "structure";
       const other = expected === "volume" ? "structure" : "volume";
       // Crystallography formats synthesize volumes under derived labels

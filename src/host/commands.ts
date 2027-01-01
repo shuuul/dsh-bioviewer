@@ -131,9 +131,24 @@ function createPending(sessionId: string, command: StudioCommand): Pending {
 
 /** A short human label for one command, used in the timeout message. */
 function describeCommand(command: StudioCommand): string {
-  return command.kind === "measure"
-    ? `measure (${command.metric})`
-    : `align (${command.reference})`;
+  switch (command.kind) {
+    case "measure":
+      return `measure (${command.metric})`;
+    case "align":
+      return `align (${command.reference})`;
+    case "analyze":
+      return `analyze (${command.metric})`;
+    case "interactions":
+      return `interactions (${command.target})`;
+    case "fit":
+      return `fit (${command.target} to ${command.volume})`;
+    case "morph":
+      return `morph (${command.from} to ${command.to})`;
+    case "docking":
+      return `docking (${command.receptor})`;
+    case "crosslinks":
+      return `crosslinks (${command.structure})`;
+  }
 }
 
 /** What {@link CommandRegistry.enqueue} did with one command. */

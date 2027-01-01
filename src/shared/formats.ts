@@ -48,7 +48,14 @@
  */
 
 /** Which MolStudio entry point (or none) owns a format. */
-export type BioKind = "structure" | "volume" | "molecule" | "markers" | "trajectory" | "session";
+export type BioKind =
+  | "structure"
+  | "volume"
+  | "molecule"
+  | "markers"
+  | "trajectory"
+  | "session"
+  | "molviewspec";
 
 export interface BioFormat {
   readonly id: string;
@@ -75,6 +82,13 @@ export const BIO_FORMATS: readonly BioFormat[] = Object.freeze<BioFormat[]>([
     label: "PDB structure",
   },
   {
+    id: "pqr",
+    kind: "structure",
+    molstarFormat: "pqr",
+    exts: ["pqr"],
+    label: "PQR structure",
+  },
+  {
     id: "mmcif",
     kind: "structure",
     molstarFormat: "mmcif",
@@ -90,6 +104,37 @@ export const BIO_FORMATS: readonly BioFormat[] = Object.freeze<BioFormat[]>([
     molstarFormat: "ccp4",
     exts: ["mrc", "map", "ccp4"],
     label: "CCP4/MRC density map",
+  },
+  {
+    id: "dsn6",
+    kind: "volume",
+    molstarFormat: "dsn6",
+    exts: ["dsn6", "brix"],
+    label: "DSN6/BRIX density map",
+  },
+  {
+    id: "cube",
+    kind: "volume",
+    molstarFormat: "cube",
+    exts: ["cube", "cub"],
+    label: "Gaussian cube map",
+  },
+  {
+    id: "dx",
+    kind: "volume",
+    molstarFormat: "dx",
+    exts: ["dx", "dxbin"],
+    label: "DX density map",
+  },
+  {
+    id: "dscif",
+    kind: "volume",
+    // Density-server CIF also has `.cif` content, but that extension stays
+    // with the generic mmCIF structure provider. MolStudio's own picker maps
+    // only `.dscif` explicitly, and the same rule is used here.
+    molstarFormat: "dscif",
+    exts: ["dscif"],
+    label: "DensityServer CIF map",
   },
   {
     id: "mtz",
@@ -150,6 +195,15 @@ export const BIO_FORMATS: readonly BioFormat[] = Object.freeze<BioFormat[]>([
     label: "XYZ coordinates",
   },
   {
+    id: "lammps_data",
+    kind: "structure",
+    molstarFormat: "lammps_data",
+    // These are exactly the three extensions @molstudio/react maps to
+    // `lammps_data`. `.data` is broad, so this is the only format claiming it.
+    exts: ["data", "lammps", "lammpsdata"],
+    label: "LAMMPS data",
+  },
+  {
     id: "cmm",
     kind: "markers",
     molstarFormat: "",
@@ -162,6 +216,13 @@ export const BIO_FORMATS: readonly BioFormat[] = Object.freeze<BioFormat[]>([
     molstarFormat: "",
     exts: ["pse"],
     label: "PyMOL session",
+  },
+  {
+    id: "molviewspec",
+    kind: "molviewspec",
+    molstarFormat: "",
+    exts: ["mvsj", "mvsx"],
+    label: "MolViewSpec scene",
   },
   {
     id: "xtc",

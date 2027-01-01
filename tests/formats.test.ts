@@ -14,6 +14,7 @@ import * as shared from "../src/shared/index";
 const EXPECTED: Readonly<Record<string, { id: string; kind: BioKind; molstarFormat: string }>> = {
   pdb: { id: "pdb", kind: "structure", molstarFormat: "pdb" },
   ent: { id: "pdb", kind: "structure", molstarFormat: "pdb" },
+  pqr: { id: "pqr", kind: "structure", molstarFormat: "pqr" },
   cif: { id: "mmcif", kind: "structure", molstarFormat: "mmcif" },
   mmcif: { id: "mmcif", kind: "structure", molstarFormat: "mmcif" },
   mcif: { id: "mmcif", kind: "structure", molstarFormat: "mmcif" },
@@ -21,6 +22,13 @@ const EXPECTED: Readonly<Record<string, { id: string; kind: BioKind; molstarForm
   mrc: { id: "ccp4", kind: "volume", molstarFormat: "ccp4" },
   map: { id: "ccp4", kind: "volume", molstarFormat: "ccp4" },
   ccp4: { id: "ccp4", kind: "volume", molstarFormat: "ccp4" },
+  dsn6: { id: "dsn6", kind: "volume", molstarFormat: "dsn6" },
+  brix: { id: "dsn6", kind: "volume", molstarFormat: "dsn6" },
+  cube: { id: "cube", kind: "volume", molstarFormat: "cube" },
+  cub: { id: "cube", kind: "volume", molstarFormat: "cube" },
+  dx: { id: "dx", kind: "volume", molstarFormat: "dx" },
+  dxbin: { id: "dx", kind: "volume", molstarFormat: "dx" },
+  dscif: { id: "dscif", kind: "volume", molstarFormat: "dscif" },
   mtz: { id: "mtz", kind: "volume", molstarFormat: "mtz" },
   sfcif: { id: "sfcif", kind: "volume", molstarFormat: "sfcif" },
   sf: { id: "sfcif", kind: "volume", molstarFormat: "sfcif" },
@@ -31,8 +39,13 @@ const EXPECTED: Readonly<Record<string, { id: string; kind: BioKind; molstarForm
   pdbqt: { id: "pdbqt", kind: "molecule", molstarFormat: "pdbqt" },
   gro: { id: "gro", kind: "molecule", molstarFormat: "gro" },
   xyz: { id: "xyz", kind: "molecule", molstarFormat: "xyz" },
+  data: { id: "lammps_data", kind: "structure", molstarFormat: "lammps_data" },
+  lammps: { id: "lammps_data", kind: "structure", molstarFormat: "lammps_data" },
+  lammpsdata: { id: "lammps_data", kind: "structure", molstarFormat: "lammps_data" },
   cmm: { id: "cmm", kind: "markers", molstarFormat: "" },
   pse: { id: "pse", kind: "session", molstarFormat: "" },
+  mvsj: { id: "molviewspec", kind: "molviewspec", molstarFormat: "" },
+  mvsx: { id: "molviewspec", kind: "molviewspec", molstarFormat: "" },
   xtc: { id: "xtc", kind: "trajectory", molstarFormat: "xtc" },
   trr: { id: "trr", kind: "trajectory", molstarFormat: "trr" },
   dcd: { id: "dcd", kind: "trajectory", molstarFormat: "dcd" },
@@ -97,12 +110,12 @@ describe("BIO_EXTENSIONS", () => {
     expect([...BIO_EXTENSIONS]).toEqual(union);
   });
 
-  test("covers every contracted extension and holds exactly the 28 plain ones", () => {
+  test("covers every contracted extension and holds exactly the 41 plain ones", () => {
     for (const ext of Object.keys(EXPECTED)) {
       expect(BIO_EXTENSIONS).toContain(ext);
     }
     expect(new Set(BIO_EXTENSIONS)).toEqual(new Set(Object.keys(EXPECTED)));
-    expect(BIO_EXTENSIONS.length).toBe(28);
+    expect(BIO_EXTENSIONS.length).toBe(41);
   });
 
   test("has no gz entries: a `.gz` file's host-side extension is literally `gz`", () => {
@@ -142,7 +155,7 @@ describe("BIO_FORMATS", () => {
 
   test("molstarFormat is a real reader id for its kind", () => {
     for (const format of BIO_FORMATS) {
-      if (format.kind === "markers" || format.kind === "session") {
+      if (format.kind === "markers" || format.kind === "session" || format.kind === "molviewspec") {
         expect(format.molstarFormat).toBe("");
       } else if (format.kind === "volume") {
         expect(VOLUME_FORMATS.has(format.molstarFormat)).toBe(true);

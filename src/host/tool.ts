@@ -1,5 +1,6 @@
 /**
- * The model-facing `bio_open`, `bio_add`, `bio_measure` and `bio_align` tools.
+ * The model-facing bio tools: `bio_open`, `bio_add`, `bio_sequence` and the
+ * eight analysis round trips (`bio_measure` through `bio_crosslinks`).
  *
  * This is the host half of agent-triggered viewing and analysis: the model
  * calls a tool, the host queues a request for the CALLING session's sidebar,
@@ -10,10 +11,11 @@
  * share the same queue and the same target grammar; the client decides whether
  * an add has a studio to land in.
  *
- * `bio_measure` and `bio_align` use the analysis round trip instead
- * (`./commands.ts`): the tool parks a command and awaits the client's numbers,
- * bounded by `COMMAND_WAIT_MS`. They only ever read the live studio — nothing
- * is opened, and a metric does not repaint the user's canvas.
+ * The analysis tools use the round trip instead (`./commands.ts`): the tool
+ * parks a command and awaits the client's bounded JSON, bounded by
+ * `COMMAND_WAIT_MS`. Some tools also create objects (morph, docking,
+ * crosslink markers), but only against the live studio — they never open a
+ * workspace tab.
  *
  * They deliberately coexist with better-sidebar's own `sidebar_open` and are
  * not a replacement for it: `sidebar_open` opens anything the editor can
@@ -36,28 +38,49 @@ import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import type { Session } from "@deepseek-ai/dsh-session";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { ToolRunContext } from "@deepseek-ai/dsh-tools";
+import { isAbsolute, resolve } from "node:path";
 // Type-only: brings in the `ctx.workingDirectory` augmentation. The service is
 // a host package (present in any deployment that can run this plugin), and the
 // import is erased at build time — the plugin never value-imports it.
 import type {} from "@deepseek-ai/dsh-working-directory";
 import {
   ALIGN_METHODS,
+  ANALYZE_METRICS,
+  ANALYZE_REQUIREMENTS,
+  DOCKING_FORMATS,
+  INTERACTION_KINDS,
+  INTERACTION_SCOPES,
   labelsAreDistinct,
   MEASURE_METRICS,
   MEASURE_REQUIREMENTS,
   metricNeedsDistinctLabels,
   MAX_COMMAND_LABELS,
+  MORPH_EASINGS,
+  MORPH_FRAME_RANGE,
+  MORPH_METHODS,
   TRAJECTORY_ANALYSIS_MAX_FRAMES,
   TRAJECTORY_ANALYSIS_MAX_PROFILE_POINTS,
   type AlignMethod,
+  type AnalyzeMetric,
   type CommandJson,
   type CommandResult,
+  type DockingFormat,
+  type InteractionKind,
+  type InteractionScope,
   type MeasureMetric,
+  type MorphEasing,
+  type MorphMethod,
 } from "../shared/commands";
-import { supportedExtensionsText, type OpenMode } from "../shared/opens";
+import { detectBioFile } from "../shared/formats";
+import {
+  MAX_SEQUENCE_FILES,
+  supportedExtensionsText,
+  type OpenMode,
+  type SequenceSort,
+} from "../shared/opens";
 import { COMMAND_WAIT_MS, type CommandRegistry } from "./commands";
 import type { OpenRegistry } from "./registry";
-import { resolveOpen } from "./target";
+import { resolveOpen, resolveSequence } from "./target";
 
 /** The tool name the model sees for a new tab. */
 export const BIO_OPEN_TOOL = "bio_open";
@@ -67,6 +90,14 @@ export const BIO_ADD_TOOL = "bio_add";
 export const BIO_MEASURE_TOOL = "bio_measure";
 /** The tool name the model sees for superposing structures in the live viewer. */
 export const BIO_ALIGN_TOOL = "bio_align";
+/** The tool name the model sees for loading several structural frames as one sequence. */
+export const BIO_SEQUENCE_TOOL = "bio_sequence";
+export const BIO_ANALYZE_TOOL = "bio_analyze";
+export const BIO_INTERACTIONS_TOOL = "bio_interactions";
+export const BIO_FIT_TOOL = "bio_fit";
+export const BIO_MORPH_TOOL = "bio_morph";
+export const BIO_DOCKING_TOOL = "bio_docking";
+export const BIO_CROSSLINKS_TOOL = "bio_crosslinks";
 
 /** The tool's parameters (mirrors `parameters` below). */
 interface BioOpenArgs {
@@ -76,7 +107,7 @@ interface BioOpenArgs {
 
 /** The canonical value both tools return (mirrors `output.schema` below). */
 interface BioOpenResult {
-  readonly kind: "file" | "structure";
+  readonly kind: "file" | "structure" | "sequence";
   readonly target: string;
   readonly title: string;
   readonly delivered: boolean;
@@ -123,7 +154,11 @@ const OUTPUT_SCHEMA = {
   type: "object" as const,
   additionalProperties: false as const,
   properties: {
-    kind: { type: "string" as const, required: true as const, description: "What was opened: file | structure." },
+    kind: {
+      type: "string" as const,
+      required: true as const,
+      description: "What was opened: file | structure | sequence.",
+    },
     target: {
       type: "string" as const,
       required: true as const,
@@ -167,6 +202,89 @@ function executeViewerTool(
     exec.signal.throwIfAborted();
     const { delivered } = registry.enqueue(session.id, resolved.request);
     return { kind: resolved.kind, target: resolved.target, title: resolved.title, delivered };
+  };
+}
+
+/** `bio_sequence`'s parameters. */
+interface BioSequenceArgs {
+  readonly paths: readonly string[];
+  readonly label?: string;
+  readonly sort?: SequenceSort;
+  readonly mode?: OpenMode;
+}
+
+const SEQUENCE_PARAMETERS = {
+  paths: {
+    type: "array" as const,
+    required: true as const,
+    items: { type: "string" as const },
+    description:
+      `Ordered structure/molecule file paths (absolute or relative to the session working directory), 1–${MAX_SEQUENCE_FILES} files. `
+      + "Formats such as PDB, mmCIF, PQR and lammps_data are accepted; volumes and trajectories are not.",
+  },
+  label: {
+    type: "string" as const,
+    description: "Optional sequence label (defaults to the first file's base name plus \" sequence\").",
+  },
+  sort: {
+    type: "string" as const,
+    enum: ["natural", "none"] as const,
+    description: "Frame ordering: natural (default, numeric-aware filename order) or none (keep the supplied order).",
+  },
+  mode: {
+    type: "string" as const,
+    enum: ["open", "add"] as const,
+    description:
+      "open (default) adds a new BioViewer tab; add stacks the sequence into the active BioViewer.",
+  },
+};
+
+const SEQUENCE_OUTPUT_SCHEMA = {
+  type: "object" as const,
+  additionalProperties: false as const,
+  properties: {
+    kind: {
+      type: "string" as const,
+      required: true as const,
+      enum: ["sequence"] as const,
+      description: "Always sequence.",
+    },
+    paths: {
+      type: "json" as const,
+      required: true as const,
+      description: "Absolute paths of the frames, in the order supplied.",
+    },
+    title: { type: "string" as const, required: true as const, description: "The sequence label used." },
+    delivered: {
+      type: "boolean" as const,
+      required: true as const,
+      description: "Whether the request reached a connected sidebar at call time.",
+    },
+  },
+};
+
+function executeSequenceTool(
+  ctx: Context,
+  registry: OpenRegistry,
+): (args: BioSequenceArgs, exec: ToolRunContext) => Promise<{
+  kind: "sequence";
+  paths: string[];
+  title: string;
+  delivered: boolean;
+}> {
+  return async (args, exec) => {
+    exec.signal.throwIfAborted();
+    const session = requireAgent(exec.agent, BIO_SEQUENCE_TOOL).session;
+    const resolved = resolveSequence(
+      args.paths,
+      args.label,
+      sessionCwdOf(ctx, session),
+      args.mode ?? "open",
+      args.sort,
+    );
+    exec.signal.throwIfAborted();
+    const { delivered } = registry.enqueue(session.id, resolved.request);
+    return { kind: "sequence", paths: [...resolved.paths], title: resolved.title, delivered };
   };
 }
 
@@ -238,7 +356,25 @@ export function registerViewerTools(ctx: Context, registry: OpenRegistry): () =>
     execute: executeViewerTool(ctx, registry, "add", BIO_ADD_TOOL),
   }));
 
+  const disposeSequence = tools.register(defineTool({
+    name: BIO_SEQUENCE_TOOL,
+    description:
+      "Load several aligned parallel structures as consecutive frames of one sequence object "
+      + "(MolStudio's loadStructureSequence). Frames keep the supplied order, or are sorted naturally by file name. "
+      + "Creates a new BioViewer tab by default; pass mode=add to stack into the active BioViewer. "
+      + "This returns immediately after queueing, like bio_open / bio_add; it does not wait for the frames to render.",
+    parameters: SEQUENCE_PARAMETERS,
+    output: {
+      schema: SEQUENCE_OUTPUT_SCHEMA,
+      render: textRender((v: { paths: string[]; title: string; delivered: boolean }) =>
+        `${v.delivered ? "Loaded" : "Queued"} ${v.paths.length} frame(s) as sequence "${v.title}" in the BioViewer sidebar.`,
+      ),
+    },
+    execute: executeSequenceTool(ctx, registry),
+  }));
+
   return () => {
+    disposeSequence();
     disposeAdd();
     disposeOpen();
   };
@@ -492,8 +628,545 @@ function executeAlignTool(
   };
 }
 
+// ── extended analysis and load tools ───────────────────────────────────────
+
+interface BioAnalyzeArgs {
+  readonly metric: AnalyzeMetric;
+  readonly labels: readonly string[];
+}
+
+interface BioInteractionsArgs {
+  readonly target: string;
+  readonly ligand?: string;
+  readonly scope?: InteractionScope;
+  readonly kinds?: readonly InteractionKind[];
+  readonly maxInteractions?: number;
+}
+
+interface BioFitArgs {
+  readonly volume: string;
+  readonly target: string;
+  readonly applyBest?: boolean;
+}
+
+interface BioMorphArgs {
+  readonly from: string;
+  readonly to: string;
+  readonly frames?: number;
+  readonly method?: MorphMethod;
+  readonly easing?: MorphEasing;
+  readonly label?: string;
+}
+
+interface BioDockingArgs {
+  readonly receptor: string;
+  readonly ligand: string;
+  readonly format?: DockingFormat;
+  readonly label?: string;
+  readonly showInteractions?: boolean;
+}
+
+interface BioCrosslinksArgs {
+  readonly structure: string;
+  readonly path: string;
+  readonly maxDistanceA?: number;
+  readonly showMarkers?: boolean;
+  readonly label?: string;
+}
+
+const ANALYZE_HELP: Readonly<Record<AnalyzeMetric, string>> = {
+  sasa: "solvent-accessible surface area of a structure (total, polar, apolar, groups, interfaces)",
+  volume: "volume, surface area, integrated density and estimated molecular weight of a volume",
+  pockets: "cavity/pocket detection on a structure (volume, druggability, lining residues)",
+  waters: "find ordered-water peaks in a volume around a structure",
+  "water-check": "check waters for high B-factors, clashes, orphan geometry and weak density",
+  daq: "DNA/RNA/atom quality (DAQ) local validation metrics for structure + volume",
+};
+
+const ANALYZE_PARAMETERS = {
+  metric: {
+    type: "string" as const,
+    required: true as const,
+    enum: ANALYZE_METRICS,
+    description:
+      `Which analysis to run. ${ANALYZE_METRICS.map((metric) => `${metric} = ${ANALYZE_HELP[metric]}`).join("; ")}.`,
+  },
+  labels: {
+    type: "array" as const,
+    required: true as const,
+    items: { type: "string" as const },
+    description:
+      "Loaded object labels in role order: sasa/pockets/water-check = [structure]; volume = [volume]; "
+      + "waters/daq = [structure, volume]. Use the labels bio_open / bio_add reported.",
+  },
+};
+
+const ANALYZE_OUTPUT_SCHEMA = {
+  type: "object" as const,
+  additionalProperties: false as const,
+  properties: {
+    metric: {
+      type: "string" as const,
+      required: true as const,
+      enum: ANALYZE_METRICS,
+      description: "The analysis metric that was evaluated.",
+    },
+    objects: {
+      type: "json" as const,
+      required: true as const,
+      description: "Resolved objects in role order: [{ role, requested, label, kind, id }].",
+    },
+    values: {
+      type: "json" as const,
+      required: true as const,
+      description: "Bounded analysis JSON; large per-residue/lining arrays are capped with *Truncated flags.",
+    },
+  },
+};
+
+const INTERACTIONS_PARAMETERS = {
+  target: {
+    type: "string" as const,
+    required: true as const,
+    description:
+      "Structure label. With ligand set this is the receptor; without it, interactions are detected within/by this structure.",
+  },
+  ligand: {
+    type: "string" as const,
+    description:
+      "Optional ligand structure label. When set, receptor/ligand docking interactions are detected between target and ligand.",
+  },
+  scope: {
+    type: "string" as const,
+    enum: INTERACTION_SCOPES,
+    description: "Interaction scope (ligand, interface, selection or all).",
+  },
+  kinds: {
+    type: "array" as const,
+    items: { type: "string" as const, enum: INTERACTION_KINDS },
+    description: "Optional subset of interaction kinds to report.",
+  },
+  maxInteractions: {
+    type: "number" as const,
+    description: "Optional engine cap on detected interactions (1–1000).",
+  },
+};
+
+const INTERACTIONS_OUTPUT_SCHEMA = {
+  type: "object" as const,
+  additionalProperties: false as const,
+  properties: {
+    objects: {
+      type: "json" as const,
+      required: true as const,
+      description: "Resolved receptor (and ligand, when supplied) objects.",
+    },
+    interactions: {
+      type: "json" as const,
+      required: true as const,
+      description:
+        "Bounded interaction state: counts by kind, enabled kinds, and up to 200 contacts with chain/residue/atom endpoints and distances.",
+    },
+  },
+};
+
+const FIT_PARAMETERS = {
+  volume: {
+    type: "string" as const,
+    required: true as const,
+    description: "Label of the reference density map (volume) to fit into.",
+  },
+  target: {
+    type: "string" as const,
+    required: true as const,
+    description: "Label of the structure or volume to fit into the reference map.",
+  },
+  applyBest: {
+    type: "boolean" as const,
+    description: "Apply the best pose to the live target (default true); false reports poses without moving it.",
+  },
+};
+
+const FIT_OUTPUT_SCHEMA = {
+  type: "object" as const,
+  additionalProperties: false as const,
+  properties: {
+    objects: { type: "json" as const, required: true as const, description: "Resolved volume and target objects." },
+    applyBest: {
+      type: "boolean" as const,
+      required: true as const,
+      description: "Whether the best pose was applied to the target.",
+    },
+    result: {
+      type: "json" as const,
+      required: true as const,
+      description: "Backend metadata and up to 10 fit poses (rank, euler, translation, matrix, score, zScore, cc, pcc, overlap).",
+    },
+  },
+};
+
+const MORPH_PARAMETERS = {
+  from: { type: "string" as const, required: true as const, description: "Label of the starting structure." },
+  to: { type: "string" as const, required: true as const, description: "Label of the target structure." },
+  frames: {
+    type: "number" as const,
+    description: `Number of morph frames (${MORPH_FRAME_RANGE.min}–${MORPH_FRAME_RANGE.max}, default 30).`,
+  },
+  method: {
+    type: "string" as const,
+    enum: MORPH_METHODS,
+    description: "Morph method: corkscrew (default) or linear.",
+  },
+  easing: {
+    type: "string" as const,
+    enum: MORPH_EASINGS,
+    description: "Morph easing: sine (default) or linear.",
+  },
+  label: { type: "string" as const, description: "Optional label for the generated morph object." },
+};
+
+const MORPH_OUTPUT_SCHEMA = {
+  type: "object" as const,
+  additionalProperties: false as const,
+  properties: {
+    objects: { type: "json" as const, required: true as const, description: "Resolved from/to structures." },
+    result: {
+      type: "json" as const,
+      required: true as const,
+      description:
+        "Generated morph object metadata: objectId, label, frameCount, matchedAtoms, matchedResidues, pairRmsds (up to 64), method, backend, elapsedMs.",
+    },
+  },
+};
+
+const DOCKING_PARAMETERS = {
+  receptor: {
+    type: "string" as const,
+    required: true as const,
+    description: "Label of the loaded receptor structure.",
+  },
+  ligand: {
+    type: "string" as const,
+    required: true as const,
+    description: "Path to the docking pose file (PDBQT or multi-pose SDF), absolute or relative to the session cwd.",
+  },
+  format: {
+    type: "string" as const,
+    enum: DOCKING_FORMATS,
+    description: "Optional docking format override; normally inferred from .pdbqt or .sdf.",
+  },
+  label: { type: "string" as const, description: "Optional label for the loaded ligand/docking object." },
+  showInteractions: {
+    type: "boolean" as const,
+    description: "Show receptor/ligand interactions after loading (default true).",
+  },
+};
+
+const DOCKING_OUTPUT_SCHEMA = {
+  type: "object" as const,
+  additionalProperties: false as const,
+  properties: {
+    objects: { type: "json" as const, required: true as const, description: "Resolved receptor and loaded ligand objects." },
+    result: {
+      type: "json" as const,
+      required: true as const,
+      description:
+        "Docking result: objectId, label, format, up to 32 poses with scores, and bounded interaction state when enabled.",
+    },
+  },
+};
+
+const CROSSLINKS_PARAMETERS = {
+  structure: {
+    type: "string" as const,
+    required: true as const,
+    description: "Label of the loaded structure the crosslink restraints refer to.",
+  },
+  path: {
+    type: "string" as const,
+    required: true as const,
+    description: "Path to a crosslink restraint file, absolute or relative to the session cwd.",
+  },
+  maxDistanceA: {
+    type: "number" as const,
+    description: "Optional maximum allowed crosslink distance in Å (0.1–1000).",
+  },
+  showMarkers: {
+    type: "boolean" as const,
+    description: "Draw marker links on the structure (default true in MolStudio).",
+  },
+  label: { type: "string" as const, description: "Optional label for the crosslink overlay." },
+};
+
+const CROSSLINKS_OUTPUT_SCHEMA = {
+  type: "object" as const,
+  additionalProperties: false as const,
+  properties: {
+    objects: { type: "json" as const, required: true as const, description: "Resolved structure object." },
+    result: {
+      type: "json" as const,
+      required: true as const,
+      description:
+        "Crosslink evaluation summary: totals, resolved/unresolved, satisfied/violated, violation rate, distances, and up to 50 links.",
+    },
+  },
+};
+
+function executeAnalyzeTool(
+  registry: CommandRegistry,
+): (args: BioAnalyzeArgs, exec: ToolRunContext) => Promise<{
+  metric: AnalyzeMetric;
+  objects: CommandJson;
+  values: CommandJson;
+}> {
+  return async (args, exec) => {
+    exec.signal.throwIfAborted();
+    const session = requireAgent(exec.agent, BIO_ANALYZE_TOOL).session;
+    const labels = args.labels.map((label) => label.trim());
+    const requirement = ANALYZE_REQUIREMENTS[args.metric];
+    if (labels.length !== requirement.kinds.length || labels.some((label) => label === "")) {
+      throw new Error(
+        `${BIO_ANALYZE_TOOL}: metric "${args.metric}" needs exactly ${requirement.kinds.length} non-empty label(s) `
+          + `in the order ${requirement.roles.join(", ")}; got ${labels.length}.`,
+      );
+    }
+    exec.signal.throwIfAborted();
+    const result = await registry.request(
+      session.id,
+      { kind: "analyze", metric: args.metric, labels },
+      { signal: exec.signal, timeoutMs: COMMAND_WAIT_MS },
+    );
+    if (!result.ok) throw new Error(analysisFailureText(BIO_ANALYZE_TOOL, args.metric, result));
+    exec.signal.throwIfAborted();
+    return {
+      metric: args.metric,
+      objects: payloadField(BIO_ANALYZE_TOOL, args.metric, result, "objects"),
+      values: payloadField(BIO_ANALYZE_TOOL, args.metric, result, "values"),
+    };
+  };
+}
+
+function executeInteractionsTool(
+  registry: CommandRegistry,
+): (args: BioInteractionsArgs, exec: ToolRunContext) => Promise<{
+  objects: CommandJson;
+  interactions: CommandJson;
+}> {
+  return async (args, exec) => {
+    exec.signal.throwIfAborted();
+    const session = requireAgent(exec.agent, BIO_INTERACTIONS_TOOL).session;
+    const target = args.target.trim();
+    if (target === "") throw new Error(`${BIO_INTERACTIONS_TOOL}: target is empty.`);
+    const ligand = args.ligand?.trim();
+    if (ligand === "") throw new Error(`${BIO_INTERACTIONS_TOOL}: ligand is empty.`);
+    if (ligand !== undefined && ligand.toLowerCase() === target.toLowerCase()) {
+      throw new Error(`${BIO_INTERACTIONS_TOOL}: target and ligand must name different structures.`);
+    }
+    if (args.maxInteractions !== undefined && (
+      !Number.isInteger(args.maxInteractions) || args.maxInteractions < 1 || args.maxInteractions > 1000
+    )) {
+      throw new Error(`${BIO_INTERACTIONS_TOOL}: maxInteractions must be an integer from 1 to 1000.`);
+    }
+    const kinds = args.kinds;
+    if (kinds !== undefined && (kinds.length === 0 || kinds.length > INTERACTION_KINDS.length)) {
+      throw new Error(`${BIO_INTERACTIONS_TOOL}: kinds must contain one to ${INTERACTION_KINDS.length} values.`);
+    }
+    exec.signal.throwIfAborted();
+    const result = await registry.request(
+      session.id,
+      {
+        kind: "interactions",
+        target,
+        ...(ligand === undefined ? {} : { ligand }),
+        ...(args.scope === undefined ? {} : { scope: args.scope }),
+        ...(kinds === undefined ? {} : { kinds: [...kinds] }),
+        ...(args.maxInteractions === undefined ? {} : { maxInteractions: args.maxInteractions }),
+      },
+      { signal: exec.signal, timeoutMs: COMMAND_WAIT_MS },
+    );
+    if (!result.ok) throw new Error(analysisFailureText(BIO_INTERACTIONS_TOOL, target, result));
+    exec.signal.throwIfAborted();
+    return {
+      objects: payloadField(BIO_INTERACTIONS_TOOL, target, result, "objects"),
+      interactions: payloadField(BIO_INTERACTIONS_TOOL, target, result, "interactions"),
+    };
+  };
+}
+
+function executeFitTool(
+  registry: CommandRegistry,
+): (args: BioFitArgs, exec: ToolRunContext) => Promise<{
+  objects: CommandJson;
+  applyBest: boolean;
+  result: CommandJson;
+}> {
+  return async (args, exec) => {
+    exec.signal.throwIfAborted();
+    const session = requireAgent(exec.agent, BIO_FIT_TOOL).session;
+    const volume = args.volume.trim();
+    const target = args.target.trim();
+    if (volume === "" || target === "") {
+      throw new Error(`${BIO_FIT_TOOL}: volume and target labels must be non-empty.`);
+    }
+    const applyBest = args.applyBest ?? true;
+    exec.signal.throwIfAborted();
+    const result = await registry.request(
+      session.id,
+      { kind: "fit", volume, target, applyBest },
+      { signal: exec.signal, timeoutMs: COMMAND_WAIT_MS },
+    );
+    if (!result.ok) throw new Error(analysisFailureText(BIO_FIT_TOOL, target, result));
+    exec.signal.throwIfAborted();
+    return {
+      objects: payloadField(BIO_FIT_TOOL, target, result, "objects"),
+      applyBest,
+      result: payloadField(BIO_FIT_TOOL, target, result, "result"),
+    };
+  };
+}
+
+function executeMorphTool(
+  registry: CommandRegistry,
+): (args: BioMorphArgs, exec: ToolRunContext) => Promise<{
+  objects: CommandJson;
+  result: CommandJson;
+}> {
+  return async (args, exec) => {
+    exec.signal.throwIfAborted();
+    const session = requireAgent(exec.agent, BIO_MORPH_TOOL).session;
+    const from = args.from.trim();
+    const to = args.to.trim();
+    if (from === "" || to === "") throw new Error(`${BIO_MORPH_TOOL}: from and to labels must be non-empty.`);
+    if (from.toLowerCase() === to.toLowerCase()) {
+      throw new Error(`${BIO_MORPH_TOOL}: from and to must name different structures.`);
+    }
+    if (args.frames !== undefined && (
+      !Number.isInteger(args.frames)
+      || args.frames < MORPH_FRAME_RANGE.min
+      || args.frames > MORPH_FRAME_RANGE.max
+    )) {
+      throw new Error(
+        `${BIO_MORPH_TOOL}: frames must be an integer from ${MORPH_FRAME_RANGE.min} to ${MORPH_FRAME_RANGE.max}.`,
+      );
+    }
+    exec.signal.throwIfAborted();
+    const result = await registry.request(
+      session.id,
+      {
+        kind: "morph",
+        from,
+        to,
+        ...(args.frames === undefined ? {} : { frames: args.frames }),
+        ...(args.method === undefined ? {} : { method: args.method }),
+        ...(args.easing === undefined ? {} : { easing: args.easing }),
+        ...(args.label === undefined ? {} : { label: args.label }),
+      },
+      { signal: exec.signal, timeoutMs: COMMAND_WAIT_MS },
+    );
+    if (!result.ok) throw new Error(analysisFailureText(BIO_MORPH_TOOL, `${from} -> ${to}`, result));
+    exec.signal.throwIfAborted();
+    return {
+      objects: payloadField(BIO_MORPH_TOOL, from, result, "objects"),
+      result: payloadField(BIO_MORPH_TOOL, from, result, "result"),
+    };
+  };
+}
+
+function absoluteToolPath(path: string, cwd: string | undefined, tool: string): string {
+  if (isAbsolute(path)) return resolve(path);
+  if (cwd === undefined || cwd === "") {
+    throw new Error(`${tool}: "${path}" is relative but this session has no working directory; pass an absolute path`);
+  }
+  return resolve(cwd, path);
+}
+
+function executeDockingTool(
+  ctx: Context,
+  registry: CommandRegistry,
+): (args: BioDockingArgs, exec: ToolRunContext) => Promise<{
+  objects: CommandJson;
+  result: CommandJson;
+}> {
+  return async (args, exec) => {
+    exec.signal.throwIfAborted();
+    const session = requireAgent(exec.agent, BIO_DOCKING_TOOL).session;
+    const receptor = args.receptor.trim();
+    if (receptor === "") throw new Error(`${BIO_DOCKING_TOOL}: receptor is empty.`);
+    const ligand = absoluteToolPath(args.ligand, sessionCwdOf(ctx, session), BIO_DOCKING_TOOL);
+    const detected = detectBioFile(ligand);
+    const inferred = detected?.format.id === "pdbqt" || detected?.format.id === "sdf"
+      ? detected.format.id
+      : undefined;
+    const format = args.format ?? inferred;
+    if (format === undefined) {
+      throw new Error(
+        `${BIO_DOCKING_TOOL}: "${ligand}" is not a PDBQT or SDF docking-pose file; pass format to override.`,
+      );
+    }
+    exec.signal.throwIfAborted();
+    const result = await registry.request(
+      session.id,
+      {
+        kind: "docking",
+        receptor,
+        ligand,
+        format,
+        ...(args.label === undefined ? {} : { label: args.label }),
+        ...(args.showInteractions === undefined ? {} : { showInteractions: args.showInteractions }),
+      },
+      { signal: exec.signal, timeoutMs: COMMAND_WAIT_MS },
+    );
+    if (!result.ok) throw new Error(analysisFailureText(BIO_DOCKING_TOOL, receptor, result));
+    exec.signal.throwIfAborted();
+    return {
+      objects: payloadField(BIO_DOCKING_TOOL, receptor, result, "objects"),
+      result: payloadField(BIO_DOCKING_TOOL, receptor, result, "result"),
+    };
+  };
+}
+
+function executeCrosslinksTool(
+  ctx: Context,
+  registry: CommandRegistry,
+): (args: BioCrosslinksArgs, exec: ToolRunContext) => Promise<{
+  objects: CommandJson;
+  result: CommandJson;
+}> {
+  return async (args, exec) => {
+    exec.signal.throwIfAborted();
+    const session = requireAgent(exec.agent, BIO_CROSSLINKS_TOOL).session;
+    const structure = args.structure.trim();
+    if (structure === "") throw new Error(`${BIO_CROSSLINKS_TOOL}: structure is empty.`);
+    const path = absoluteToolPath(args.path, sessionCwdOf(ctx, session), BIO_CROSSLINKS_TOOL);
+    if (args.maxDistanceA !== undefined && (
+      !Number.isFinite(args.maxDistanceA) || args.maxDistanceA < 0.1 || args.maxDistanceA > 1000
+    )) {
+      throw new Error(`${BIO_CROSSLINKS_TOOL}: maxDistanceA must be between 0.1 and 1000.`);
+    }
+    exec.signal.throwIfAborted();
+    const result = await registry.request(
+      session.id,
+      {
+        kind: "crosslinks",
+        structure,
+        path,
+        ...(args.maxDistanceA === undefined ? {} : { maxDistanceA: args.maxDistanceA }),
+        ...(args.showMarkers === undefined ? {} : { showMarkers: args.showMarkers }),
+        ...(args.label === undefined ? {} : { label: args.label }),
+      },
+      { signal: exec.signal, timeoutMs: COMMAND_WAIT_MS },
+    );
+    if (!result.ok) throw new Error(analysisFailureText(BIO_CROSSLINKS_TOOL, structure, result));
+    exec.signal.throwIfAborted();
+    return {
+      objects: payloadField(BIO_CROSSLINKS_TOOL, structure, result, "objects"),
+      result: payloadField(BIO_CROSSLINKS_TOOL, structure, result, "result"),
+    };
+  };
+}
+
 /**
- * Register `bio_measure` and `bio_align` against the host tool registry.
+ * Register the eight analysis/command tools against the host tool registry.
  *
  * Kept separate from {@link registerViewerTools} because the two need different
  * queues: a viewer tool only queues an open, while an analysis tool parks a
@@ -502,13 +1175,23 @@ function executeAlignTool(
  *
  * @param ctx - host plugin context (carries `tools`).
  * @param registry - the command registry the tools await answers from.
- * @returns a disposer that unregisters both tools.
+ * @returns a disposer that unregisters all eight tools.
  */
 export function registerAnalysisTools(ctx: Context, registry: CommandRegistry): () => void {
   const tools = ctx.get("tools");
   if (tools === undefined) {
+    const names = [
+      BIO_MEASURE_TOOL,
+      BIO_ALIGN_TOOL,
+      BIO_ANALYZE_TOOL,
+      BIO_INTERACTIONS_TOOL,
+      BIO_FIT_TOOL,
+      BIO_MORPH_TOOL,
+      BIO_DOCKING_TOOL,
+      BIO_CROSSLINKS_TOOL,
+    ].join(", ");
     ctx.logger.warn(
-      `[dsh-bioviewer] no tool registry on this host; the ${BIO_MEASURE_TOOL} and ${BIO_ALIGN_TOOL} tools are not registered`,
+      `[dsh-bioviewer] no tool registry on this host; the analysis tools (${names}) are not registered`,
     );
     return () => {};
   }
@@ -556,7 +1239,102 @@ export function registerAnalysisTools(ctx: Context, registry: CommandRegistry): 
     execute: executeAlignTool(registry),
   }));
 
+  const disposeAnalyze = tools.register(defineTool({
+    name: BIO_ANALYZE_TOOL,
+    description:
+      "Run MolStudio analyses on objects already loaded in this session's BioViewer and return bounded JSON. "
+      + `Metrics: ${ANALYZE_METRICS.map((metric) => `${metric} (${ANALYZE_HELP[metric]})`).join("; ")}. `
+      + "Label order: sasa/pockets/water-check = [structure]; volume = [volume]; waters/daq = [structure, volume]. "
+      + "Use bio_open / bio_add to load the objects first. Labels are the titles those tools reported or the canvas labels. "
+      + `Waits up to ${COMMAND_WAIT_MS / 1000} s; large arrays are capped and flagged with *Truncated.`,
+    parameters: ANALYZE_PARAMETERS,
+    output: {
+      schema: ANALYZE_OUTPUT_SCHEMA,
+      render: textRender((v: { metric: string; objects: CommandJson; values: CommandJson }) =>
+        JSON.stringify({ metric: v.metric, objects: v.objects, values: v.values }),
+      ),
+    },
+    execute: executeAnalyzeTool(registry),
+  }));
+
+  const disposeInteractions = tools.register(defineTool({
+    name: BIO_INTERACTIONS_TOOL,
+    description:
+      "Detect non-covalent interactions in the live BioViewer. With only target, runs MolStudio.detectInteractions on that structure; "
+      + "with target + ligand, treats target as the receptor and detects receptor/ligand docking interactions. "
+      + "Returns counts by kind and up to 200 contacts (chain/residue/atom endpoints, distance, optional angle). "
+      + "This updates the viewer's interaction overlay, like the toolbar action.",
+    parameters: INTERACTIONS_PARAMETERS,
+    output: {
+      schema: INTERACTIONS_OUTPUT_SCHEMA,
+      render: textRender((v: { objects: CommandJson; interactions: CommandJson }) => JSON.stringify(v)),
+    },
+    execute: executeInteractionsTool(registry),
+  }));
+
+  const disposeFit = tools.register(defineTool({
+    name: BIO_FIT_TOOL,
+    description:
+      "Fit a loaded structure or volume into a reference density map with MolStudio.fitToMap (FlashVESPER). "
+      + "By default the best pose is applied to the live target; pass applyBest=false to report scores without moving it. "
+      + "Returns backend metadata and up to 10 poses with rank, euler angles, translation, matrix, score, zScore, cc, pcc and overlap.",
+    parameters: FIT_PARAMETERS,
+    output: {
+      schema: FIT_OUTPUT_SCHEMA,
+      render: textRender((v: { objects: CommandJson; applyBest: boolean; result: CommandJson }) => JSON.stringify(v)),
+    },
+    execute: executeFitTool(registry),
+  }));
+
+  const disposeMorph = tools.register(defineTool({
+    name: BIO_MORPH_TOOL,
+    description:
+      "Generate a morph trajectory between two loaded structures with MolStudio.morphStructures. "
+      + "Creates a new structure/frame object in the live viewer and returns its id, label, frame and atom counts, "
+      + "up to 64 pairwise RMSDs, method, backend and elapsed time.",
+    parameters: MORPH_PARAMETERS,
+    output: {
+      schema: MORPH_OUTPUT_SCHEMA,
+      render: textRender((v: { objects: CommandJson; result: CommandJson }) => JSON.stringify(v)),
+    },
+    execute: executeMorphTool(registry),
+  }));
+
+  const disposeDocking = tools.register(defineTool({
+    name: BIO_DOCKING_TOOL,
+    description:
+      "Load docking poses from a PDBQT or multi-pose SDF file onto a receptor already loaded in this session's BioViewer "
+      + "(MolStudio.loadDockingPoses). Returns the new object, up to 32 pose scores and bounded interactions. "
+      + "The file path may be absolute or relative to the session working directory.",
+    parameters: DOCKING_PARAMETERS,
+    output: {
+      schema: DOCKING_OUTPUT_SCHEMA,
+      render: textRender((v: { objects: CommandJson; result: CommandJson }) => JSON.stringify(v)),
+    },
+    execute: executeDockingTool(ctx, registry),
+  }));
+
+  const disposeCrosslinks = tools.register(defineTool({
+    name: BIO_CROSSLINKS_TOOL,
+    description:
+      "Evaluate a crosslink restraint file against a structure loaded in this session's BioViewer (MolStudio.loadCrosslinks), "
+      + "optionally drawing the links. Returns solved/violated counts, violation rate, distance summary and up to 50 links. "
+      + "The file path may be absolute or relative to the session working directory.",
+    parameters: CROSSLINKS_PARAMETERS,
+    output: {
+      schema: CROSSLINKS_OUTPUT_SCHEMA,
+      render: textRender((v: { objects: CommandJson; result: CommandJson }) => JSON.stringify(v)),
+    },
+    execute: executeCrosslinksTool(ctx, registry),
+  }));
+
   return () => {
+    disposeCrosslinks();
+    disposeDocking();
+    disposeMorph();
+    disposeFit();
+    disposeInteractions();
+    disposeAnalyze();
     disposeAlign();
     disposeMeasure();
   };

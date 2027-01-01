@@ -37,8 +37,13 @@ viewer as the [BioViewer VS Code extension](https://github.com/shuuul/bioviewer)
 | Kind | Extensions | Reader / engine |
 | --- | --- | --- |
 | Structure | `pdb` `ent` | `pdb` |
+| Structure | `pqr` | `pqr` |
 | Structure | `cif` `mmcif` `mcif` `bcif` | `mmcif` |
 | Volume | `mrc` `map` `ccp4` | `ccp4` |
+| Volume | `dsn6` `brix` | `dsn6` |
+| Volume | `cube` `cub` | `cube` |
+| Volume | `dx` `dxbin` | `dx` |
+| Volume | `dscif` | `dscif` (DensityServer CIF; a plain `.cif` still opens as an mmCIF structure) |
 | Crystallography | `mtz` | `mtz` (embedded crystallography engine synthesizes 2Fo-Fc / Fo-Fc) |
 | Crystallography | `sfcif` `sf` | `sfcif` (structure-factor CIF; `*.sf.cif` is recognized too) |
 | Molecule | `sdf` `sd` | `sdf` |
@@ -47,8 +52,10 @@ viewer as the [BioViewer VS Code extension](https://github.com/shuuul/bioviewer)
 | Molecule | `pdbqt` | `pdbqt` |
 | Molecule | `gro` | `gro` |
 | Molecule | `xyz` | `xyz` |
+| Structure | `data` `lammps` `lammpsdata` | `lammps_data` (`.data` is MolStudio's LAMMPS data-file extension) |
 | Marker model | `cmm` | drawn by MolStudio as spheres and tubes |
 | PyMOL session | `pse` | sandboxed read-only PyMOL session loader (no Python execution) |
+| MolViewSpec | `mvsj` `mvsx` | MolStudio `loadMolViewSpec` (embedded resources and `.mvsx` archives) |
 | MD trajectory | `xtc` | `xtc` |
 | MD trajectory | `trr` | `trr` |
 | MD trajectory | `dcd` | `dcd` |
@@ -62,6 +69,12 @@ A trajectory is a **pair**: the coordinate file loads together with a topology o
 structure file, and the topology may be `.psf`, `.prmtop`, `.top`, or any
 structure format (`pdb`, `gro`, …). The plugin finds the partner by name — see
 Usage below.
+
+`.lammpstrj` still follows that paired-trajectory route (the `lammpstrj`
+coordinate format above). MolStudio 0.8 lists `lammps_traj_data` in its type
+surface, but its public `loadStructure` / `loadStructureSequence` reject that
+reader at runtime, so the plugin does not advertise it as openable. LAMMPS
+single-structure data uses `lammps_data`.
 
 ## Install
 
@@ -169,6 +182,35 @@ read-only; `bio_align` applies the superposition to the canvas (the same transfo
 the toolbar's superpose uses) without creating objects. Both are bounded by a
 60-second budget, and a timeout, a missing client or an engine failure comes back
 as one line carrying an error code.
+
+`bio_sequence` merges 1–64 ordered structure/molecule files into one sequence
+object (`loadStructureSequence`). It opens a new workspace tab by default,
+stacks into the active tab with `mode: "add"`, and accepts `sort: "natural"`
+(default, natural filename order) or `sort: "none"` (supplied order). Volumes
+and trajectories are not valid frames.
+
+`bio_analyze` adds the analysis beyond `bio_measure`: `sasa`, `volume`
+(volume/surface area/estimated molecular weight), `pockets`, `waters` (find
+water peaks in a map), `water-check`, and `daq` local validation. Label order is
+fixed by the metric just like `bio_measure`; large arrays are capped and flagged
+with `*Truncated`.
+
+`bio_interactions` detects non-covalent interactions within a structure, or
+receptor/ligand docking interactions when `ligand` is supplied. `bio_fit` fits a
+structure or volume into a reference map with FlashVESPER (the best pose is
+applied by default; `applyBest: false` only reports it). `bio_morph` generates a
+morph trajectory object between two structures. `bio_docking` loads docking
+poses from a `.pdbqt` or multi-pose `.sdf`, and `bio_crosslinks` evaluates a
+crosslink restraint file and optionally draws the links. All act on the active
+BioViewer and return bounded JSON (the pose/contact/crosslink lists are capped
+at 10/200/50 entries).
+
+Exports (images, video, Blender, geometry, MolViewSpec, and more) now go through
+`saveFile` into the session workspace instead of a browser download. The host
+writes with `ctx.fs.writeBytes` to the session working directory; an existing
+name is automatically numbered as `name (1).ext` rather than overwritten. Writes
+follow the session's DSH file sandbox: a `read-only` session refuses exports,
+and `workspace-write` permits only the session workspace.
 
 ## Development
 

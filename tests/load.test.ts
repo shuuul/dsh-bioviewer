@@ -51,6 +51,15 @@ class FakeStudio implements StudioLike {
   readonly database: RecordedDatabaseCall[] = [];
   /** Every marker set handed to `loadMarkers`, in call order. */
   readonly markerSets: MarkerSet[] = [];
+  readonly sequences: Array<{
+    frames: readonly { data: string | Uint8Array; label: string; format: string }[];
+    label: string;
+    sort?: string;
+  }> = [];
+  readonly molviewSpecs: Array<{
+    input: string | Uint8Array;
+    options?: { clear?: boolean; label?: string };
+  }> = [];
   /** Every mutation in order, so a test can pin "remove, then load". */
   readonly events: string[] = [];
   /**
@@ -69,6 +78,8 @@ class FakeStudio implements StudioLike {
   loadEsmAtlas?: (mgnifyId: string) => Promise<unknown>;
   loadPymolSession?: (options: { data: Uint8Array; label?: string }) => Promise<unknown>;
   loadMarkers?: (set: MarkerSet) => Promise<void>;
+  loadStructureSequence?: StudioLike["loadStructureSequence"];
+  loadMolViewSpec?: StudioLike["loadMolViewSpec"];
   /** Recorded PyMOL session loads. */
   readonly sessions: Array<{ data: Uint8Array; label?: string }> = [];
   /** Mints ids for the objects the loaders "create", like Mol*'s state refs. */
@@ -105,6 +116,21 @@ class FakeStudio implements StudioLike {
       this.create(opts.label ?? "session", "structure");
       if (this.failure !== undefined) throw this.failure;
       return { objectIds: ["session"] };
+    };
+    this.loadStructureSequence = async (options): Promise<void> => {
+      this.events.push(`sequence:${options.label}`);
+      this.sequences.push(options);
+      this.create(options.label, "structure");
+      if (this.failure !== undefined) throw this.failure;
+    };
+    this.loadMolViewSpec = async (input, options): Promise<{ objectIds: string[] }> => {
+      this.events.push(`molviewspec:${options?.label ?? ""}`);
+      this.molviewSpecs.push({ input, options });
+      const start = this.library.length;
+      this.create(`${options?.label ?? "mvs"}:structure`, "structure");
+      this.create(`${options?.label ?? "mvs"}:ligand`, "structure");
+      if (this.failure !== undefined) throw this.failure;
+      return { objectIds: this.library.slice(start).map((object) => object.id) };
     };
     if (sources.includes("xray")) {
       this.loadXrayDensity = async (
@@ -1065,6 +1091,14 @@ describe("format table coverage", () => {
         expect(studio.sessions[0]?.data).toBeInstanceOf(Uint8Array);
         continue;
       }
+      if (format.kind === "molviewspec") {
+        await loadIntoStudio(studio, payload);
+        expect(studio.calls).toHaveLength(0);
+        expect(studio.molviewSpecs).toHaveLength(1);
+        expect(studio.molviewSpecs[0]?.input).toBe(payload.bytes);
+        expect(studio.molviewSpecs[0]?.options).toEqual({ clear: false, label: format.id });
+        continue;
+      }
 
       await loadIntoStudio(studio, payload);
       expect(studio.calls).toHaveLength(1);
@@ -1107,5 +1141,53 @@ describe("format table coverage", () => {
       ok: true,
       object: { id: "smi-1", label: "CC(=O)Oc1ccccc1C(=O)O", kind: "structure" },
     });
+  });
+});
+
+describe("MolViewSpec and structure sequences", () => {
+  test("reloading a MolViewSpec file replaces only the objects its previous import created", async () => {
+    const studio = new FakeStudio({ library: [{ id: "keep", label: "existing.pdb", kind: "structure" }] });
+    const first = bytesPayload("scene.mvsj", '{"metadata":{"version":"1"}}', "scene.mvsj");
+    await loadIntoStudio(studio, { ...first, path: "/data/scene.mvsj" });
+    await loadIntoStudio(studio, { ...first, path: "/data/scene.mvsj" });
+
+    expect(studio.molviewSpecs).toHaveLength(2);
+    expect(studio.molviewSpecs.every((call) => call.options?.clear === false)).toBe(true);
+    expect(studio.molviewSpecs.every((call) => call.options?.label === "scene.mvsj")).toBe(true);
+    expect(studio.library.map((object) => object.id)).toEqual([
+      "keep",
+      "ref-created-3",
+      "ref-created-4",
+    ]);
+    expect(studio.events).toContain("remove:ref-created-1");
+    expect(studio.events).toContain("remove:ref-created-2");
+    expect(studio.events).not.toContain("remove:keep");
+  });
+
+  test("a sequence payload replaces the same-label structure and forwards frames and sort", async () => {
+    const studio = new FakeStudio({
+      library: [
+        { id: "old", label: "frames", kind: "structure" },
+        { id: "other", label: "frames", kind: "volume" },
+      ],
+    });
+    await loadIntoStudio(studio, {
+      kind: "sequence",
+      path: "/data/a.pdb",
+      title: "frames",
+      sort: "natural",
+      gzip: false,
+      frames: [
+        { label: "a.pdb", format: "pdb", data: "ATOM" },
+        { label: "b.pdb", format: "pdb", data: "ATOM" },
+      ],
+    });
+
+    expect(studio.sequences).toHaveLength(1);
+    expect(studio.sequences[0]?.label).toBe("frames");
+    expect(studio.sequences[0]?.sort).toBe("natural");
+    expect(studio.sequences[0]?.frames.map((frame) => frame.label)).toEqual(["a.pdb", "b.pdb"]);
+    expect(studio.events).toEqual(["remove:old", "sequence:frames"]);
+    expect(studio.library.some((object) => object.id === "other")).toBe(true);
   });
 });

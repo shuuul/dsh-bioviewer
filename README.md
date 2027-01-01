@@ -30,8 +30,13 @@
 | 类别 | 扩展名 | reader / 引擎 |
 | --- | --- | --- |
 | 结构 | `pdb` `ent` | `pdb` |
+| 结构 | `pqr` | `pqr` |
 | 结构 | `cif` `mmcif` `mcif` `bcif` | `mmcif` |
 | 体数据 | `mrc` `map` `ccp4` | `ccp4` |
+| 体数据 | `dsn6` `brix` | `dsn6` |
+| 体数据 | `cube` `cub` | `cube` |
+| 体数据 | `dx` `dxbin` | `dx` |
+| 体数据 | `dscif` | `dscif`（DensityServer CIF；普通 `.cif` 仍按 mmCIF 结构打开） |
 | 晶体学 | `mtz` | `mtz`（内嵌晶体学引擎合成 2Fo-Fc / Fo-Fc） |
 | 晶体学 | `sfcif` `sf` | `sfcif`（结构因子 CIF；`*.sf.cif` 也按此处理） |
 | 小分子 | `sdf` `sd` | `sdf` |
@@ -40,8 +45,10 @@
 | 小分子 | `pdbqt` | `pdbqt` |
 | 小分子 | `gro` | `gro` |
 | 小分子 | `xyz` | `xyz` |
+| 结构 | `data` `lammps` `lammpsdata` | `lammps_data`（`.data` 是 MolStudio 约定的 LAMMPS 数据文件扩展名） |
 | 标记模型 | `cmm` | MolStudio 画成球与管 |
 | PyMOL 会话 | `pse` | 只读沙箱 PyMOL 会话解析器（不执行嵌入 Python） |
+| MolViewSpec | `mvsj` `mvsx` | MolStudio `loadMolViewSpec`（支持嵌入资源和 `.mvsx` 归档） |
 | MD 轨迹 | `xtc` | `xtc` |
 | MD 轨迹 | `trr` | `trr` |
 | MD 轨迹 | `dcd` | `dcd` |
@@ -51,6 +58,8 @@
 每个扩展名也都支持 `.gz`（`1abc.pdb.gz`、`map.mrc.gz`、`reflections.mtz.gz`）；`*.sf.cif` 同样支持 `.gz`。
 
 轨迹是一个**成对**的东西：坐标文件要跟一个拓扑或结构文件一起加载，拓扑可以是 `.psf`、`.prmtop`、`.top`，也可以是任意结构格式（`pdb`、`gro` 等）。插件按文件名找同伴，见下面的「使用」。
+
+`.lammpstrj` 仍然走成对轨迹（上面的 `lammpstrj` 坐标格式）；MolStudio 0.8 虽然在其类型里列出了 `lammps_traj_data`，但公开的 `loadStructure` / `loadStructureSequence` 在运行时拒绝这个 reader，所以插件不把它伪装成可打开格式。LAMMPS 单结构数据用 `lammps_data`。
 
 ## 安装
 
@@ -95,6 +104,14 @@ dsh plugin --profile web add "link:$PWD"
 `trajectory` 返回前最多 200 帧的 `framesAnalyzed`、`frameIndices`、`timesPs`、`rmsd`、`rg`，以及逐残基 RMSF 的 `count`、`mean`、`max` 和最多 512 个采样点（`stride` / `sampled` 说明是否降采样）；不返回成对 RMSD 矩阵，完整矩阵与曲线在查看器里看。例：`bio_measure({ metric: "trajectory", labels: ["run.xtc"] })`。
 
 `bio_align` 把 `mobiles` 逐个叠合到 `reference` 上，`method` 可选 `us-align`（默认）/ `tm-align` / `sequence`，返回每个移动结构的 RMSD、TM-score 与对齐残基数。例：`bio_align({ reference: "1abc.pdb", mobiles: ["2xyz.pdb"] })`。`bio_measure` 只读；`bio_align` 会把叠合变换应用到画布（与工具栏的 superpose 一致），但不新建对象。两者都受 60 秒预算限制，超时、没有客户端或引擎失败都会以带错误码的单行消息返回。
+
+`bio_sequence` 把 1–64 个结构/小分子文件按顺序合成一个序列对象（`loadStructureSequence`），默认开新工作台标签，`mode: "add"` 叠入当前标签，`sort` 可选 `natural`（默认，按文件名自然排序）或 `none`（保留传入顺序）。它只接受结构/小分子帧，不接收体数据或轨迹。
+
+`bio_analyze` 扩展现有 `bio_measure` 之外的结构/体数据分析：`sasa`（SASA）、`volume`（体积/表面积/分子量估算）、`pockets`（口袋）、`waters`（在密度图里找水峰）、`water-check`（水分子质量检查）和 `daq`（DAQ 局部验证）。标签顺序与 `bio_measure` 一样由 metric 固定；大数组会被截断并用 `*Truncated` 标记。
+
+`bio_interactions` 检测结构内的非共价相互作用；同时给出 `ligand` 时把 `target` 当受体检测 docking 相互作用。`bio_fit` 用 FlashVESPER 把一个结构/体数据拟合到参考密度图（默认应用最佳位姿，`applyBest: false` 只报告）；`bio_morph` 在两个结构间生成 morph 轨迹对象；`bio_docking` 从 `.pdbqt` / 多构象 `.sdf` 加载对接位姿；`bio_crosslinks` 评估交联约束文件并可选绘出连接。它们都作用于当前活动 BioViewer，并返回有界 JSON（位姿/接触/交联列表分别截断到 10/200/50 条）。
+
+导出（图片、视频、Blender、几何、MolViewSpec 等）现在通过 `saveFile` 直接写入会话工作区：浏览器不再弹下载，宿主用 `ctx.fs.writeBytes` 写到会话当前目录；同名文件会自动编号为 `name (1).ext`，不会覆盖已有文件。写入遵守会话当前的 DSH 文件沙箱：`read-only` 会话会拒绝导出，`workspace-write` 只允许写入会话工作区。
 
 ## 开发
 

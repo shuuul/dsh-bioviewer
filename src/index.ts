@@ -10,11 +10,12 @@
  *   that loader row which makes the client half discoverable through
  *   `package.json#dsh.client`;
  * - it owns **agent-triggered viewing and analysis**. The model calls
- *   `bio_open` / `bio_add` (`./host/tool.ts`), the request is queued per session
- *   (`./host/registry.ts`), and the sidebar long-polls it back from
- *   `GET /bioviewer/open` (`./host/route.ts`). `bio_measure` / `bio_align` use
- *   the round trip instead: the command is queued (`./host/commands.ts`), the
- *   client polls `GET /bioviewer/command`, and its answer arrives on
+ *   `bio_open` / `bio_add` / `bio_sequence` (`./host/tool.ts`), the request is
+ *   queued per session (`./host/registry.ts`), and the sidebar long-polls it
+ *   back from `GET /bioviewer/open` (`./host/route.ts`). The analysis tools
+ *   (`bio_measure` through `bio_crosslinks`) use the round trip instead: the
+ *   command is queued (`./host/commands.ts`), the client polls
+ *   `GET /bioviewer/command`, and its answer arrives on
  *   `POST /bioviewer/result`. `ctx.sidebarRight` is a client-only service — its
  *   host half contributes nothing to the host tree — so a host route plus a
  *   tool is the only way to reach the sidebar at all.
@@ -87,6 +88,6 @@ export function apply(ctx: Context): void {
   });
 
   ctx.logger.info(
-    "[dsh-bioviewer] mounted; bio_open / bio_add / bio_measure / bio_align and their routes register once the host services are up",
+    "[dsh-bioviewer] mounted; bio_open / bio_add / bio_sequence / bio_measure / bio_align / bio_analyze / bio_interactions / bio_fit / bio_morph / bio_docking / bio_crosslinks and their routes register once the host services are up",
   );
 }
