@@ -25,16 +25,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node
 import { join } from "node:path";
 import { createRequire } from "node:module";
 
-import {
-  createSourceFile,
-  forEachChild,
-  isCallExpression,
-  isIdentifier,
-  isStringLiteralLike,
-  ScriptKind,
-  ScriptTarget,
-  type Node,
-} from "typescript";
+import { parse } from "acorn";
 
 import { BIO_EXTENSIONS } from "../src/shared/formats";
 import { MOLSTUDIO_ENGINES } from "../src/client/generated/molstudio-assets";
@@ -335,31 +326,59 @@ describe("C2 client bundle registration handoff", () => {
 // ---------------------------------------------------------------------------
 
 /**
- * Exact static extraction: parse the bundle with the TypeScript compiler and
+ * Exact static extraction: parse the bundle as a classic script with acorn and
  * walk the AST for `require(<string literal>)` calls.
  *
  * This is the primary static leg. A real parser cannot produce a false negative
  * (an earlier hand-rolled tokenizer did: its regex-vs-division heuristic
  * mis-read `/` division operators in minified Mol* as regex starts and skipped
- * the span containing `require("react-dom")`). `parseErrors === 0` additionally
- * proves the emitted artifact is syntactically valid JavaScript.
+ * the span containing `require("react-dom")`). A syntax error makes acorn throw,
+ * which also proves the emitted artifact is valid JavaScript.
+ *
+ * Acorn is used instead of the TypeScript compiler API: TypeScript 7 removed
+ * `createSourceFile`/`forEachChild`/`isCallExpression` from its JS entry, and
+ * `typescript/ast` ships no parser. The typechecker stays on TS 7; only this
+ * test's parser is a separate, test-only dependency.
  */
 function scanRequireSitesAst(src: string): { literals: string[]; nonLiteral: string[]; parseErrors: number } {
-  const source = createSourceFile("lib/client.js", src, ScriptTarget.Latest, true, ScriptKind.JS);
   const literals: string[] = [];
   const nonLiteral: string[] = [];
-  const visit = (node: Node): void => {
-    if (isCallExpression(node) && isIdentifier(node.expression) && node.expression.text === "require") {
-      const argument = node.arguments[0];
-      if (argument !== undefined && isStringLiteralLike(argument)) literals.push(argument.text);
-      else nonLiteral.push(node.getText(source).replace(/\s+/g, " ").slice(0, 80));
+  const program: unknown = parse(src, { ecmaVersion: "latest", sourceType: "script" });
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child);
+      return;
     }
-    forEachChild(node, visit);
+    if (node === null || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    if (record.type === "CallExpression") {
+      const callee = record.callee as Record<string, unknown> | undefined;
+      if (callee?.type === "Identifier" && callee.name === "require") {
+        const args = record.arguments as Record<string, unknown>[] | undefined;
+        const argument = args?.[0];
+        if (argument?.type === "Literal" && typeof argument.value === "string") {
+          literals.push(argument.value);
+        } else if (
+          argument?.type === "TemplateLiteral" &&
+          Array.isArray(argument.expressions) &&
+          argument.expressions.length === 0
+        ) {
+          const quasis = argument.quasis as { value?: { cooked?: string | null } }[] | undefined;
+          const value = quasis?.[0]?.value?.cooked;
+          if (typeof value === "string") literals.push(value);
+          else nonLiteral.push(src.slice(Number(record.start), Number(record.end)).replace(/\s+/g, " ").slice(0, 80));
+        } else {
+          nonLiteral.push(src.slice(Number(record.start), Number(record.end)).replace(/\s+/g, " ").slice(0, 80));
+        }
+      }
+    }
+    for (const [key, child] of Object.entries(record)) {
+      if (key === "start" || key === "end" || key === "loc" || key === "range") continue;
+      visit(child);
+    }
   };
-  visit(source);
-  // `parseDiagnostics` is internal to the compiler's public `SourceFile` type.
-  const parseErrors = (source as unknown as { parseDiagnostics: readonly unknown[] }).parseDiagnostics.length;
-  return { literals, nonLiteral, parseErrors };
+  visit(program);
+  return { literals, nonLiteral, parseErrors: 0 };
 }
 
 /**
@@ -404,7 +423,7 @@ describe("C3 client bundle purity", () => {
       'var d = 6 / 2;',
       'var e = require(someVariable);',
     ].join("\n");
-    // Exact leg (TypeScript parser): real call sites only, decoys excluded.
+    // Exact leg (acorn parser): real call sites only, decoys excluded.
     const ast = scanRequireSitesAst(fixture);
     expect(ast.parseErrors).toBe(0);
     expect([...new Set(ast.literals)].sort()).toEqual(["react", "react/jsx-runtime"]);

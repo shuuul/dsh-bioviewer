@@ -34,7 +34,7 @@ editing the license.
 | `bun run check:specs` | Validate tracked spec structure, lifecycle, IDs and index |
 | `bun run verify:fast` | specs → lint → typecheck → build → test. **The gate**: `.husky/pre-push` and CI both run exactly this |
 | `bun run screenshots` | Rebuild App Store-style product shots into `docs/screenshots/` (needs local Chrome + ffmpeg) |
-| `bun run sync:molstudio-assets` | Regenerate `src/client/generated/molstudio-assets.ts` (six embedded wasm modules + seven workers) from the installed `@molstudio/core` and `@molstudio/flashvesper`; the gate fails if it is stale |
+| `bun run sync:molstudio-assets` | Regenerate `src/client/generated/molstudio-assets.ts` (seven embedded wasm modules + seven workers) from the installed `@molstudio/core` and `@molstudio/flashvesper`; the gate fails if it is stale |
 | `bun run sync:mark` | Regenerate `src/client/generated/mark.ts` (the tab mark as a data URL) from `resources/img/icon-tab.svg`; `tests/mark.test.ts` fails if it is stale |
 | `bun run build --no-minify` | Unminified bundle, for reading the emitted code |
 
@@ -137,10 +137,10 @@ mounted. Both end at `MolStudio`.
 | `src/client/cmm.ts` | Pure, DOM-free `.cmm` parser producing `@molstudio/core`'s `MarkerSet[]`. |
 | `src/client/file-view.tsx` | The viewer's leaf components (`BioFileView`, `StructureTabView`, `BioNotice`). Every payload carries a `kind`, so there is one render path. |
 | `src/client/theme.ts` | DSH colour-scheme detection (mirrors the host's own logic). |
-| `src/client/engines.ts` | The six wasm-engine wiring: `<Studio studioOptions>` gets embedded data-URL wasm plus blob-URL workers for surface, metrics, trajectory, crystallography, DAQ (`daqEngine`), and FlashVESPER (`computeBackend` via `@molstudio/flashvesper`), with the packaged defaults left dead. |
-| `src/client/generated/molstudio-assets.ts` | Generated wasm bytes, worker sources and their digests (3.1 MB). Regenerate with `bun run sync:molstudio-assets`; never edit by hand. |
+| `src/client/engines.ts` | The wasm-engine wiring: `<Studio studioOptions>` gets embedded data-URL wasm for scene (0.8's main-thread kernel behind the whole viewer, `wasm`), surface, metrics, trajectory, crystallography, DAQ (`daqEngine`), and FlashVESPER (`computeBackend` via `@molstudio/flashvesper`), plus blob-URL workers for every worker-backed engine, with the packaged defaults left dead. |
+| `src/client/generated/molstudio-assets.ts` | Generated wasm bytes, worker sources and their digests (10.2 MB). Regenerate with `bun run sync:molstudio-assets`; never edit by hand. |
 | `scripts/build.ts` | The build. Produces both halves, the `__ModuleLoader__` wrapper, and defines an inert `import.meta.url` so no builder path lands in the bundle. |
-| `scripts/sync-molstudio-assets.ts` | Regenerates the embedded MolStudio engine assets from `node_modules` (5 wasm modules, 6 workers); `tests/wasm-asset.test.ts` enforces the copies. |
+| `scripts/sync-molstudio-assets.ts` | Regenerates the embedded MolStudio engine assets from `node_modules` (7 wasm modules, 7 workers); `tests/wasm-asset.test.ts` enforces the copies. |
 
 ## Host contracts you must not break
 
@@ -334,25 +334,46 @@ These were read out of the installed `dsh-better-sidebar` and
     clamps colours to `#rrggbb`), so the parser stays the only place that needs
     to know the rule.
 
-13. **Every wasm engine is embedded, never routed.** `@molstudio/core` 0.4.0
-    ships five engines, and each builds its wasm module **and** its worker from
+13. **Every wasm kernel is embedded, never routed.** `@molstudio/core` 0.8.0
+    ships six kernels (plus FlashVESPER in `@molstudio/flashvesper`), and each
+    resolves its wasm module — and, except for scene, its worker — from
     `import.meta.url`:
-    - **surface** — `molstudio-wasm-engine.wasm` (748,956 B): marching-cubes
+    - **scene** — `molstudio-scene.wasm` (4,465,451 B): 0.8's main-thread kernel
+      behind the entire viewer (scene graph, snapshots, structure/volume/marker
+      loading, analysis input). It has **no worker**. Its option is the top-level
+      `wasm` (`STUDIO_OPTIONS.wasm`), not an `*Engine` sub-object, and the
+      packaged default is `new URL("../assets/molstudio-scene.wasm",
+      import.meta.url)` — missing this wiring breaks every viewer, not one
+      feature.
+    - **surface** — `molstudio-wasm-engine.wasm` (875,387 B): marching-cubes
       isosurfaces for volumes, plus the US-align kernels structure superposition
-      uses; 0.4 adds region exports `mc_mesh_region` / `mc_lines_region`.
-      Sources: `dist/compute/wasm-core.js`, `dist/compute/worker-engine.js`.
-    - **metrics** — `molstudio-metrics.wasm` (675,426 B): Q-score, map-model CC,
-      DockQ, half-map FSC, prediction metrics.
-    - **trajectory** — `molstudio-trajectory.wasm` (198,266 B): MD coordinate
-      decoding, including the 0.4 `tj_analyze_cpu` RMSD/Rg/RMSF path.
-    - **flashvesper** (renamed from `vesper` in 0.4) —
-      `molstudio-flashvesper.wasm` (613,174 B): FlashVESPER fitting with
-      WebGPU and CPU paths, plus a *second* worker for its CPU pool
-      (`flashvesper-cpu-worker.js`). The option key is `flashVesperEngine`.
-    - **crystallography** — `molstudio-crystallography.wasm` (130,264 B):
+      uses (including `mc_mesh_region` / `mc_lines_region`). Sources:
+      `dist/compute/worker.js`, `dist/compute/wasm-core.js`.
+    - **metrics** — `molstudio-metrics.wasm` (981,101 B): Q-score, map-model CC,
+      DockQ, half-map FSC, prediction metrics (`metrics-worker.js`,
+      `metrics-wasm.js`).
+    - **trajectory** — `molstudio-trajectory.wasm` (235,604 B): MD coordinate
+      decoding, including `tj_analyze_cpu` RMSD/Rg/RMSF
+      (`trajectory-worker.js`, `trajectory-wasm.js`).
+    - **flashvesper** — `molstudio-flashvesper.wasm` (643,773 B): FlashVESPER
+      fitting with WebGPU and CPU paths, plus a *second* worker for its CPU pool
+      (`flashvesper-cpu-worker.js`). Wired through `computeBackend` with
+      `@molstudio/flashvesper`'s `createFlashVesperBackend`.
+    - **crystallography** — `molstudio-crystallography.wasm` (148,065 B):
       MTZ / structure-factor CIF reflection parsing and 2Fo-Fc / Fo-Fc map
       synthesis (`crystallography-worker.js`, `crystallography-wasm.js`); the
       option key is `crystallographyEngine`.
+    - **daq** — `molstudio-daq.wasm` (199,553 B): cryo-EM local validation with
+      WebGPU or a CPU worker (`daq-cpu-worker.js`, `daq-wasm.js`); option key
+      `daqEngine`.
+
+    MolStudio 0.8 keeps the public controller surface as aliases: `MolStudio` /
+    `MolStudioOptions` now re-export the new `SceneStudio` /
+    `SceneStudioOptions` from the root entry, and `@molstudio/react` still
+    exports `Studio`, `StudioWorkspace`, `StructureGrid`, `SettingsDialog`,
+    `loadPickedFiles` and `CATALOGS` (its types now come from
+    `@molstudio/core/scene`, which the root re-exports). The breaking part is
+    the wasm default described above.
 
     Our client half is one classic script (`import.meta` is not a module) and the
     shell serves no sibling asset, while Bun *rewrites* `import.meta.url` to the
@@ -363,23 +384,28 @@ These were read out of the installed `dsh-better-sidebar` and
     `src/client/generated/molstudio-assets.ts` (wasm base64, worker IIFEs,
     digests), `src/client/engines.ts` turns them into data URLs plus blob-URL
     `makeWorker`/`makeCpuWorker` callbacks, and `src/client/studio.tsx` passes
-    `studioOptions={STUDIO_OPTIONS}`.
+    `studioOptions={STUDIO_OPTIONS}` (which includes `wasm`).
 
-    **All five are wired, not just the surface one.** `<Studio>` exposes the
+    **All seven are wired, not just the surface one.** `<Studio>` exposes the
     analysis engines from its toolbar and enables the controls from the scene
     alone — one structure enables Metrics, one structure *plus one volume*
     enables Fit map, crystallography loaders call the crystallography engine,
     and trajectory analysis calls the trajectory engine — so an unwired engine
     is an enabled button that always fails. Contract 12's marker argument
-    applies verbatim.
+    applies verbatim. The scene kernel is a different failure mode: everything
+    is broken without it.
 
     `tests/wasm-asset.test.ts` fails when the installed package moves without a
     re-sync (version, wasm bytes, wasm sha256, upstream worker and module
-    digests), instantiates all five modules and asserts a few ABI exports each,
+    digests), instantiates all seven modules and asserts a few ABI exports each,
     and compiles every worker as a classic script. `tests/build.test.ts`'s C4
     block then proves the built bundle carries each base64 exactly once and no
     `file:///` or builder path. A MolStudio bump is `bun install` +
     `bun run sync:molstudio-assets`.
+
+    The sync script's `EngineSpec.worker`/`module` are optional precisely for the
+    scene kernel: it has a wasm module and no worker/module digests, and emits no
+    `workerSource`. Do not give it a fake worker just to keep the spec uniform.
 
     Two things to keep when touching the sync script:
     - **Rewrite `import.meta.url` inside every bundled worker.** Bun folds it
@@ -387,8 +413,9 @@ These were read out of the installed `dsh-better-sidebar` and
       worker that still contains `import.meta` fails to parse, so the script
       replaces it with the same inert URL `scripts/build.ts` defines and then
       compiles the result with `new Function`.
-    - **Keep `MOLSTUDIO_ENGINES` explicitly typed.** It holds 3.1 MB of base64;
-      an inferred literal makes `tsc` refuse to emit the declarations (TS7056).
+    - **Keep `MOLSTUDIO_ENGINES` explicitly typed.** It holds ~7.5 MB of wasm
+      (10.2 MB generated TS with workers); an inferred literal makes `tsc` refuse
+      to emit the declarations (TS7056).
 
     `preferMainThread` stays unset so the worker tier is tried first: mesh
     building then does not block the shell's UI thread, and every factory throws
@@ -520,16 +547,22 @@ declared requirements are `@deepseek-ai/cordis` `^4.2.0` (devDependency
 The 0.4.0-rc.2 shell still provides React 19.3.1 through
 `@deepseek-ai/dsh-client-ui-react`, so the client externals are unchanged.
 
-The optional `dsh-better-sidebar` peer spans `>=0.34.0 <0.37.0`, tested against
-**0.36.0**. 0.36.0 keeps every method this plugin calls, but rewrites
-`client/service.d.ts` from method syntax to property arrows
-(`registerTab: (descriptor: TabDescriptor) => () => void`), so
+The optional `dsh-better-sidebar` peer spans `>=0.34.0 <0.38.0`, tested against
+**0.37.0**. 0.36.0 rewrote `client/service.d.ts` from method syntax to property
+arrows (`registerTab: (descriptor: TabDescriptor) => () => void`), so
 `tests/contract.test.ts` pins the parameter and return types across either
-emitted form. It also registers a sixth built-in viewer, `image`, and removes
-the image extensions from its host-owned hand-over set (`HOST_OWNED_EXTS` is now
-`xlsx`, `xls`, `csv`, `tsv`, `fods`, `pdf`, `svg`, `doc`, `docx`, `ppt`, `pptx`);
-both registration tests pin the 0.36.0 set. The range was widened only after the
-whole suite ran against the installed 0.36.0 **and** a throwaway 0.4.0-rc.2
+emitted form; 0.37.0 keeps that `client/service.d.ts` byte-for-byte identical.
+0.36.0 also registers a sixth built-in viewer, `image`, and removes the image
+extensions from its host-owned hand-over set (`HOST_OWNED_EXTS` is `xlsx`,
+`xls`, `csv`, `tsv`, `fods`, `pdf`, `svg`, `doc`, `docx`, `ppt`, `pptx`); both
+registration tests pin that same set against 0.37.0. 0.37.0 changes background
+`reveal: false` handling in the native surface and image-viewer internals; no
+method this plugin calls changed. Its `engines.dsh` is
+`>=0.4.0-rc.1 <0.5.0`, while 0.36.0 and earlier in this range still admit DSH
+0.3.x — the plugin's wider peer range spans both host generations, and a 0.3
+host must pin `dsh-better-sidebar@0.36.0` (the resolver then cannot pick 0.37.0
+because its own DSH peers require 0.4). The range was widened only after the
+whole suite ran against the installed 0.37.0 **and** a throwaway 0.4.0-rc.2
 host showed the client half applying under it — see "Verifying on a real host".
 A future major/minor that changes the service surface still needs its own diff
 plus test run before the upper bound moves; do not widen on "it probably
@@ -615,13 +648,15 @@ React runtime swap and two registry facts worth pinning:
   hardcoded `extOf` gets `ReferenceError: extOf$1 is not defined`.
   `tests/registration.test.ts` reads the helper's name out of the shipped
   function and binds whatever it finds — keep it that way. Every method used
-  here is unchanged in 0.36.0 (`registerFileViewer`, `registerTab`,
+  here is unchanged in 0.36.0 and 0.37.0 (`registerFileViewer`, `registerTab`,
   `registerFileAction`, `getSnapshot`, `subscribeState`, `hostRouteUrl`,
   `openFile`, `openTab`); `FileViewerDescriptor` and `FileViewerProps` still
   carry the 0.33.0 fields plus 0.34.0's `nativeKind` on `TabDescriptor`.
   0.34.0 added the `clues` and `windows` faces, `treeToolbarActions` and
   `treeDocks`; 0.36.0 adds no method this plugin calls and moves its extra
-  surface into type declarations and the new built-in viewer.
+  surface into type declarations and the new built-in viewer; 0.37.0 likewise
+  adds only internal surface changes (native reveal handling, image viewer,
+  editor/viewer recommendations).
 
 ## Verifying on a real host
 
@@ -637,7 +672,7 @@ same CLI through the app binary with
 ```sh
 export DSH_HOME=/tmp/dsh-verify && mkdir -p "$DSH_HOME"
 dsh plugin --profile web add "link:$PWD"        # auto-appends from dsh.bundle.patch
-dsh plugin --profile web add dsh-better-sidebar@0.36.0
+dsh plugin --profile web add dsh-better-sidebar@0.37.0
 dsh --profile web --dump-config | grep -A2 dsh-bioviewer   # row composed?
 dsh --profile web --no-open --port 59391        # background job; read the token URL
 ```
@@ -647,7 +682,7 @@ Then, with the token exchanged for a cookie:
 | Probe | Expected |
 | --- | --- |
 | `GET /` | 200; `window.__DSH_BOOT__` contains a `dsh-bioviewer` row |
-| `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, ~8.8 MB |
+| `GET /plugins/??dsh-bioviewer/client.js&rev=…` | 200, `text/javascript`, ~12.2 MB |
 | any `/bioviewer/*` (no cookie) | `401 unauthorized` (text/plain) from the **shell**, which admits every route before its handler — it therefore says nothing about our routes |
 | `GET /bioviewer/open?sessionId=x` (cookie) | held **25 s**, then `200 {"ok":true,"value":{"request":null}}` — with a cookie this is the only probe that proves the route registered |
 | `GET /bioviewer/open` (no sessionId) | `400` `bad-request` |
@@ -679,7 +714,7 @@ appearance of `GET /bioviewer/open?sessionId=…` **and**
 `GET /bioviewer/command?sessionId=…` in that request stream — with no
 `Runtime.exceptionThrown` and no `Log.entryAdded` error — is proof that the
 bundle materialized, the sidebar service was live, and both poll loops started.
-That is the check that gated widening the sidebar peer to `<0.37.0`; a full
+That is the check that gated widening the sidebar peer to `<0.38.0`; a full
 file-click-to-render pass is still a manual check when the render path itself is
 touched.
 
@@ -703,6 +738,13 @@ touched.
   measurements (`extOf` output, `builtinViewers` contents) that cost real time to
   establish.
 - Conventional Commits are required (`feat`, `fix`, `docs`, `test`, `chore`, …).
+- **`tests/build.test.ts` uses acorn, not the TypeScript compiler API.**
+  TypeScript 7.1.2 removed `createSourceFile` / `forEachChild` /
+  `isCallExpression` from its JS entry, and `typescript/ast` ships no parser, so
+  the exact `require(...)` AST scan is parsed by the test-only `acorn`
+  devDependency. Keep this scanner fail-closed: the text scan around it is only
+  the over-reporting backstop, and the runtime materialization is the third leg.
+  Do not pin TypeScript back to 5.x to recover the old API.
 - **`README.md` is Chinese; `README_EN.md` is its English mirror.** Chinese is the
   primary, so a change lands in `README.md` first and `README_EN.md` follows in the
   same commit. They must link to each other, and `tests/readme.test.ts` fails if
@@ -734,9 +776,9 @@ touched.
   a hard 5 s timeout for the same reason.
 - `tests/wasm-asset.test.ts` pins the embedded engine copies to the installed
   `@molstudio/core` (version, byte length, sha256, upstream worker and module
-  digests for all six workers), instantiates all five modules and asserts a few
-  ABI exports each, checks every worker source compiles as a classic script and
-  contains no `import.meta`, and proves each factory throws without
+  digests for all seven workers), instantiates all seven modules and asserts a
+  few ABI exports each, checks every worker source compiles as a classic script
+  and contains no `import.meta`, and proves each factory throws without
   `Worker`/`Blob`. `tests/build.test.ts`'s C4 block then proves the built bundle
   carries each base64 exactly once and no `file:///` or builder path. After a
   MolStudio bump: `bun run sync:molstudio-assets`.

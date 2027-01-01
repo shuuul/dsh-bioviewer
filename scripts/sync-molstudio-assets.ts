@@ -3,10 +3,12 @@
  * Regenerates `src/client/generated/molstudio-assets.ts` from the installed
  * `@molstudio/core` and `@molstudio/flashvesper`.
  *
- * Why this exists: MolStudio 0.6 ships six WebAssembly engines — five inside
- * `@molstudio/core` (surface, metrics, trajectory, crystallography, and DAQ)
- * plus FlashVESPER extracted into `@molstudio/flashvesper` — and every one of
- * them resolves its wasm module and its worker(s) from `import.meta.url`:
+ * Why this exists: MolStudio 0.8 ships seven WebAssembly kernels — six inside
+ * `@molstudio/core` (surface, metrics, trajectory, crystallography, DAQ, and
+ * the scene engine that reads structures/volumes/markers for the whole viewer)
+ * plus FlashVESPER extracted into `@molstudio/flashvesper` — and each resolves
+ * its wasm module and (except the scene kernel) its worker(s) from
+ * `import.meta.url`:
  *
  * - `@molstudio/core/dist/compute/{wasm-core,metrics-wasm,trajectory-wasm,crystallography-wasm,daq-wasm}.js`:
  *   `new URL("../assets/molstudio-*.wasm", import.meta.url)`
@@ -49,7 +51,7 @@ function sha256(bytes: Uint8Array): string {
 
 type EnginePackage = "core" | "flashvesper";
 
-/** One engine: its package, wasm module, and the worker sources that drive it. */
+/** One engine: its package, wasm module, and (usually) the worker sources that drive it. */
 interface EngineSpec {
   /** Key in the generated `MOLSTUDIO_ENGINES` object. */
   readonly key: string;
@@ -59,10 +61,13 @@ interface EngineSpec {
   readonly scriptDir: string;
   /** Wasm module under `dist/assets`. */
   readonly wasm: string;
-  /** Worker entry under `scriptDir`; imported modules are bundled into it. */
-  readonly worker: string;
+  /**
+   * Worker entry under `scriptDir`; imported modules are bundled into it.
+   * Omitted for the scene kernel, which runs on the main thread only.
+   */
+  readonly worker?: string;
   /** The module the worker imports, hashed so a stale bundle is detectable. */
-  readonly module: string;
+  readonly module?: string;
   /** Additional worker scripts (FlashVESPER's CPU pool has one of its own). */
   readonly extraWorkers?: readonly { readonly key: string; readonly worker: string; readonly module: string }[];
 }
@@ -117,6 +122,16 @@ const ENGINES: readonly EngineSpec[] = [
     worker: "daq-cpu-worker.js",
     module: "daq-wasm.js",
   },
+  {
+    // 0.8 moved every viewer operation onto this main-thread kernel. There is
+    // no worker tier: `SceneWasm.create(wasm)` loads the module directly and
+    // its default URL is the same broken `import.meta.url` path, so it is
+    // embedded and passed as `SceneStudioOptions.wasm`.
+    key: "scene",
+    pkg: "core",
+    scriptDir: "dist/compute",
+    wasm: "molstudio-scene.wasm",
+  },
 ];
 
 /**
@@ -164,11 +179,11 @@ interface GeneratedEngine {
   key: string;
   wasmRel: string;
   wasmBytes: Buffer;
-  workerRel: string;
-  moduleRel: string;
-  workerBytes: Buffer;
-  workerSource: string;
-  moduleSource: Uint8Array;
+  workerRel?: string;
+  moduleRel?: string;
+  workerBytes?: Buffer;
+  workerSource?: string;
+  moduleSource?: Uint8Array;
   extraWorkers: {
     key: string;
     workerRel: string;
@@ -183,14 +198,17 @@ const generated: GeneratedEngine[] = [];
 for (const spec of ENGINES) {
   const pkgRoot = roots[spec.pkg];
   const wasmPath = join(pkgRoot, "dist/assets", spec.wasm);
-  const workerPath = join(pkgRoot, spec.scriptDir, spec.worker);
-  const modulePath = join(pkgRoot, spec.scriptDir, spec.module);
-  const [wasmBytes, moduleSource, workerBytes] = await Promise.all([
-    readFile(wasmPath),
-    readFile(modulePath),
-    readFile(workerPath),
-  ]);
-  const workerSource = await bundleWorker(workerPath);
+  const workerPath = spec.worker === undefined ? undefined : join(pkgRoot, spec.scriptDir, spec.worker);
+  const modulePath = spec.module === undefined ? undefined : join(pkgRoot, spec.scriptDir, spec.module);
+  const [wasmBytes, moduleSource, workerBytes, workerSource] =
+    workerPath === undefined || modulePath === undefined
+      ? [await readFile(wasmPath), undefined, undefined, undefined]
+      : await Promise.all([
+          readFile(wasmPath),
+          readFile(modulePath),
+          readFile(workerPath),
+          bundleWorker(workerPath),
+        ]);
   const extraWorkers = await Promise.all(
     (spec.extraWorkers ?? []).map(async (extra) => {
       const extraPath = join(pkgRoot, spec.scriptDir, extra.worker);
@@ -210,11 +228,15 @@ for (const spec of ENGINES) {
     key: spec.key,
     wasmRel: relative(repoRoot, wasmPath),
     wasmBytes,
-    workerRel: relative(repoRoot, workerPath),
-    moduleRel: relative(repoRoot, modulePath),
-    workerBytes,
-    workerSource,
-    moduleSource,
+    ...(workerPath === undefined || modulePath === undefined || workerBytes === undefined || workerSource === undefined || moduleSource === undefined
+      ? {}
+      : {
+          workerRel: relative(repoRoot, workerPath),
+          moduleRel: relative(repoRoot, modulePath),
+          workerBytes,
+          workerSource,
+          moduleSource,
+        }),
     extraWorkers,
   });
 }
@@ -225,10 +247,18 @@ function emitEngine(engine: GeneratedEngine): string {
     `    wasmBytes: ${engine.wasmBytes.byteLength}`,
     `    wasmSha256: ${JSON.stringify(sha256(engine.wasmBytes))}`,
     `    wasmBase64: ${JSON.stringify(engine.wasmBytes.toString("base64"))}`,
-    `    moduleSha256: ${JSON.stringify(sha256(engine.moduleSource))}`,
-    `    workerSha256: ${JSON.stringify(sha256(engine.workerBytes))}`,
-    `    workerSource: ${JSON.stringify(engine.workerSource)}`,
   ];
+  if (
+    engine.moduleSource !== undefined &&
+    engine.workerBytes !== undefined &&
+    engine.workerSource !== undefined
+  ) {
+    entries.push(
+      `    moduleSha256: ${JSON.stringify(sha256(engine.moduleSource))}`,
+      `    workerSha256: ${JSON.stringify(sha256(engine.workerBytes))}`,
+      `    workerSource: ${JSON.stringify(engine.workerSource)}`,
+    );
+  }
   for (const extra of engine.extraWorkers) {
     entries.push(
       `    ${extra.key}Source: ${JSON.stringify(extra.workerSource)}`,
@@ -244,10 +274,10 @@ const sourceHeader = generated
     const extras = engine.extraWorkers
       .map((extra) => ` *         ${extra.workerRel} + ${extra.moduleRel} (${extra.key})`)
       .join("\n");
-    return (
-      ` * ${engine.key.padEnd(15)} ${engine.wasmRel} (${engine.wasmBytes.byteLength} bytes)\n` +
-      ` *                 ${engine.workerRel} + ${engine.moduleRel}${extras === "" ? "" : `\n${extras}`}`
-    );
+    return engine.workerRel === undefined || engine.moduleRel === undefined
+      ? ` * ${engine.key.padEnd(15)} ${engine.wasmRel} (${engine.wasmBytes.byteLength} bytes; main-thread only)`
+      : ` * ${engine.key.padEnd(15)} ${engine.wasmRel} (${engine.wasmBytes.byteLength} bytes)\n` +
+          ` *                 ${engine.workerRel} + ${engine.moduleRel}${extras === "" ? "" : `\n${extras}`}`;
   })
   .join("\n");
 
@@ -278,11 +308,11 @@ export interface MolStudioEngineAsset {
   /** The wasm module as a base64 payload (the \`data:\` URL prefix is added at use). */
   readonly wasmBase64: string;
   /** sha256 of the module the worker imports when the worker bundle was built. */
-  readonly moduleSha256: string;
+  readonly moduleSha256?: string;
   /** sha256 of the upstream worker entry file, so a bump cannot ride along unnoticed. */
-  readonly workerSha256: string;
+  readonly workerSha256?: string;
   /** Classic-worker source for the engine's worker tier. */
-  readonly workerSource: string;
+  readonly workerSource?: string;
   /** FlashVESPER's CPU-pool worker; absent on the other engines. */
   readonly cpuWorkerSource?: string;
   readonly cpuWorkerSha256?: string;

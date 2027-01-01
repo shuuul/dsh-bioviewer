@@ -9,6 +9,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { SceneStudio } from "@molstudio/core";
 
 import {
   MOLSTUDIO_CORE_VERSION,
@@ -21,6 +22,7 @@ import {
   FLASHVESPER_BACKEND,
   FLASHVESPER_WASM_URL,
   METRICS_WASM_URL,
+  SCENE_WASM_URL,
   STUDIO_OPTIONS,
   SURFACE_WASM_URL,
   TRAJECTORY_WASM_URL,
@@ -46,6 +48,11 @@ const SYNC_HINT = "Rerun `bun run sync:molstudio-assets`; see scripts/sync-molst
  * a rename upstream fails this file instead of silently checking nothing.
  */
 const ENGINE_FILES = {
+  scene: {
+    dist: coreDist,
+    scriptSubdir: "compute",
+    wasm: "molstudio-scene.wasm",
+  },
   surface: {
     dist: coreDist,
     scriptSubdir: "compute",
@@ -95,6 +102,7 @@ const ENGINE_FILES = {
  * (`sp_*`/`us_*`) kernels, which is why superposition needs no second wasm.
  */
 const ENGINE_ABI = {
+  scene: ["ms_abi_version", "scene_context_create", "ms_scene_create", "ms_scene_load_structure", "ms_scene_snapshot_json"],
   surface: [
     "grid_begin",
     "grid_commit",
@@ -153,22 +161,37 @@ describe("embedded MolStudio engine assets", () => {
       "daq",
       "flashvesper",
       "metrics",
+      "scene",
       "surface",
       "trajectory",
     ]);
 
     for (const [key, asset] of Object.entries(MOLSTUDIO_ENGINES)) {
-      const files = ENGINE_FILES[key as keyof typeof ENGINE_FILES];
+      const files = ENGINE_FILES[key as keyof typeof ENGINE_FILES] as {
+        dist: string;
+        scriptSubdir: string;
+        wasm: string;
+        worker?: string;
+        module?: string;
+      };
       const installedWasm = readFileSync(join(files.dist, "assets", files.wasm));
       expect(installedWasm.byteLength, SYNC_HINT).toBe(asset.wasmBytes);
       expect(sha256(installedWasm), SYNC_HINT).toBe(asset.wasmSha256);
+      if (files.worker === undefined || files.module === undefined) {
+        // The scene kernel is main-thread only: no worker sources to drift.
+        expect(asset.workerSource, key).toBeUndefined();
+        expect(asset.workerSha256, key).toBeUndefined();
+        expect(asset.moduleSha256, key).toBeUndefined();
+        console.log(`[wasm] ${key}: ${asset.wasmBytes} B module, main-thread only`);
+        continue;
+      }
       expect(sha256(readFileSync(join(files.dist, files.scriptSubdir, files.worker))), SYNC_HINT).toBe(
-        asset.workerSha256,
+        asset.workerSha256!,
       );
       expect(sha256(readFileSync(join(files.dist, files.scriptSubdir, files.module))), SYNC_HINT).toBe(
-        asset.moduleSha256,
+        asset.moduleSha256!,
       );
-      console.log(`[wasm] ${key}: ${asset.wasmBytes} B module, ${asset.workerSource.length} B worker source`);
+      console.log(`[wasm] ${key}: ${asset.wasmBytes} B module, ${asset.workerSource?.length} B worker source`);
     }
 
     // FlashVESPER's CPU fallback is a second worker with its own digest pair.
@@ -182,13 +205,14 @@ describe("embedded MolStudio engine assets", () => {
       flashvesper.cpuWorkerModuleSha256 as string,
     );
     expect((flashvesper.cpuWorkerSource as string).length).toBeGreaterThan(0);
-    for (const key of ["surface", "metrics", "trajectory", "crystallography", "daq"] as const) {
+    for (const key of ["scene", "surface", "metrics", "trajectory", "crystallography", "daq"] as const) {
       expect(MOLSTUDIO_ENGINES[key].cpuWorkerSource, key).toBeUndefined();
     }
   });
 
   test("every wasm URL is self-contained: a data URL that decodes to those bytes", () => {
     const urls = {
+      scene: SCENE_WASM_URL,
       surface: SURFACE_WASM_URL,
       metrics: METRICS_WASM_URL,
       trajectory: TRAJECTORY_WASM_URL,
@@ -232,13 +256,13 @@ describe("embedded MolStudio engine assets", () => {
       "daq-cpu": makeDaqCpuWorker,
     } as const;
     const sources: Record<string, string> = {
-      surface: MOLSTUDIO_ENGINES.surface.workerSource,
-      metrics: MOLSTUDIO_ENGINES.metrics.workerSource,
-      trajectory: MOLSTUDIO_ENGINES.trajectory.workerSource,
-      flashvesper: MOLSTUDIO_ENGINES.flashvesper.workerSource,
+      surface: MOLSTUDIO_ENGINES.surface.workerSource ?? "",
+      metrics: MOLSTUDIO_ENGINES.metrics.workerSource ?? "",
+      trajectory: MOLSTUDIO_ENGINES.trajectory.workerSource ?? "",
+      flashvesper: MOLSTUDIO_ENGINES.flashvesper.workerSource ?? "",
       "flashvesper-cpu": MOLSTUDIO_ENGINES.flashvesper.cpuWorkerSource ?? "",
-      crystallography: MOLSTUDIO_ENGINES.crystallography.workerSource,
-      "daq-cpu": MOLSTUDIO_ENGINES.daq.workerSource,
+      crystallography: MOLSTUDIO_ENGINES.crystallography.workerSource ?? "",
+      "daq-cpu": MOLSTUDIO_ENGINES.daq.workerSource ?? "",
     };
     for (const [key, source] of Object.entries(sources)) {
       // The worker runs from a blob URL as a classic script: module syntax or an
@@ -252,28 +276,28 @@ describe("embedded MolStudio engine assets", () => {
 
   test("the worker tier's scripts speak their protocols", () => {
     for (const marker of ["self.onmessage", '"init"', '"mesh"', '"lines"', '"ready"']) {
-      expect(MOLSTUDIO_ENGINES.surface.workerSource).toContain(marker);
+      expect(MOLSTUDIO_ENGINES.surface.workerSource ?? "").toContain(marker);
     }
     // Keep the downsample protocol markers so a stale worker from an older
     // package is still caught, even though open no longer requires it.
     for (const marker of ['"downsample"', '"downsampled"']) {
-      expect(MOLSTUDIO_ENGINES.surface.workerSource).toContain(marker);
+      expect(MOLSTUDIO_ENGINES.surface.workerSource ?? "").toContain(marker);
     }
     // The analysis workers answer the same request/reply shape.
     for (const engine of ["metrics", "trajectory", "flashvesper", "crystallography"] as const) {
       for (const marker of ['"init"', '"ready"', "self.onmessage"]) {
-        expect(MOLSTUDIO_ENGINES[engine].workerSource, engine).toContain(marker);
+        expect(MOLSTUDIO_ENGINES[engine].workerSource ?? "", engine).toContain(marker);
       }
     }
     for (const marker of ['"fit"', '"simulate"']) {
-      expect(MOLSTUDIO_ENGINES.flashvesper.workerSource).toContain(marker);
+      expect(MOLSTUDIO_ENGINES.flashvesper.workerSource ?? "").toContain(marker);
     }
     for (const marker of [".onmessage", '"init"', '"infer"', '"ready"']) {
-      expect(MOLSTUDIO_ENGINES.daq.workerSource).toContain(marker);
+      expect(MOLSTUDIO_ENGINES.daq.workerSource ?? "").toContain(marker);
     }
   });
 
-  test("<Studio> receives all six engine options and shared FlashVESPER backend", () => {
+  test("<Studio> receives the scene wasm, all six engine options and shared FlashVESPER backend", () => {
     expect(Object.keys(STUDIO_OPTIONS).sort()).toEqual([
       "computeBackend",
       "crystallographyEngine",
@@ -281,7 +305,11 @@ describe("embedded MolStudio engine assets", () => {
       "metricsEngine",
       "surfaceEngine",
       "trajectoryEngine",
+      "wasm",
     ]);
+    // 0.8's default is `new URL("../assets/molstudio-scene.wasm", import.meta.url)`,
+    // which the single-file bundle cannot serve; the option must be the embedded copy.
+    expect(STUDIO_OPTIONS.wasm).toBe(SCENE_WASM_URL);
     expect(STUDIO_OPTIONS.surfaceEngine?.wasmUrl).toBe(SURFACE_WASM_URL);
     expect(STUDIO_OPTIONS.surfaceEngine?.makeWorker).toBe(makeSurfaceWorker);
     expect(STUDIO_OPTIONS.metricsEngine?.wasmUrl).toBe(METRICS_WASM_URL);
@@ -312,6 +340,34 @@ describe("embedded MolStudio engine assets", () => {
     expect(STUDIO_OPTIONS.daqEngine?.cpuWorkerUrl).toBeUndefined();
     expect(STUDIO_OPTIONS.daqEngine?.preferMainThread).toBeUndefined();
   });
+
+  test("the embedded scene kernel drives MolStudio 0.8's controller (createHeadless + loadStructure)", async () => {
+    // A digest check cannot catch a missing `wasm` option: the packaged default
+    // is an import.meta.url path that does not exist in the single-file shell.
+    // Creating the headless controller from the embedded data URL proves the
+    // option value itself works against the installed core.
+    const pdb = [
+      "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N",
+      "ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00 20.00           C",
+      "ATOM      3  C   ALA A   1       2.009   1.420   0.000  1.00 20.00           C",
+      "ATOM      4  O   ALA A   1       1.251   2.390   0.000  1.00 20.00           O",
+      "END",
+    ].join("\n");
+    const studio = await SceneStudio.createHeadless(SCENE_WASM_URL);
+    try {
+      await studio.loadStructure({
+        data: new TextEncoder().encode(pdb),
+        format: "pdb",
+        label: "smoke",
+      });
+      const objects = studio.getSnapshot().objects;
+      expect(objects.map((object) => ({ kind: object.kind, label: object.label }))).toEqual([
+        { kind: "structure", label: "smoke" },
+      ]);
+    } finally {
+      studio.dispose();
+    }
+  }, 20_000);
 
   test("every worker factory throws (for the main-thread fallback) when the platform cannot make one", () => {
     const target = globalThis as Record<string, unknown>;

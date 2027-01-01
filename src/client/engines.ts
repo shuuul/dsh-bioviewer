@@ -1,9 +1,14 @@
 /**
  * MolStudio's WebAssembly engines, wired for the DSH shell.
  *
- * MolStudio 0.6 ships six wasm kernels (five in `@molstudio/core` plus
+ * MolStudio 0.8 ships seven wasm kernels (six in `@molstudio/core` plus
  * FlashVESPER extracted into `@molstudio/flashvesper`) and each is loaded
  * lazily, per feature:
+ *
+ * - **scene** (0.8+): the main-thread kernel behind the whole viewer — it owns
+ *   the scene graph, snapshots, structure/volume/marker loading and every
+ *   analysis input. It has no worker; its wasm is passed as
+ *   `SceneStudioOptions.wasm`.
  *
  * - **surface** (0.1.6+): marching-cubes isosurfaces for volumes, replacing
  *   Mol*'s parsed isosurface. Also routes structure superposition (US-align)
@@ -25,7 +30,7 @@
  * Our client half is one classic script served from `/plugins/<id>/client.js`
  * with no sibling asset route, and Bun rewrites `import.meta.url` to the *build
  * machine's* absolute `file://` path, so every default points at a file that
- * does not exist in the browser. All six are therefore embedded by
+ * does not exist in the browser. All seven are therefore embedded by
  * `scripts/sync-molstudio-assets.ts` (see `./generated/molstudio-assets.ts`)
  * and handed over explicitly.
  *
@@ -55,11 +60,14 @@ function wasmDataUrl(engine: MolStudioEngineAsset): string {
  * upstream `*-worker.js` as an IIFE so its imports are already inlined, and a
  * module worker would fail to resolve them from a blob URL.
  */
-function workerFactory(source: string): () => Worker {
+function workerFactory(source: string | undefined, engine: string): () => Worker {
   let scriptUrl: string | undefined;
   return (): Worker => {
     if (typeof Worker === "undefined" || typeof Blob === "undefined") {
       throw new Error("dsh-bioviewer: this host has no Worker or Blob constructor");
+    }
+    if (source === undefined) {
+      throw new Error(`dsh-bioviewer: the synced ${engine} assets have no worker source; rerun \`bun run sync:molstudio-assets\``);
     }
     scriptUrl ??= URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
     return new Worker(scriptUrl);
@@ -67,6 +75,7 @@ function workerFactory(source: string): () => Worker {
 }
 
 /** Self-contained wasm data URLs: no host route, no plugin asset directory. */
+export const SCENE_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.scene);
 export const SURFACE_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.surface);
 export const METRICS_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.metrics);
 export const TRAJECTORY_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.trajectory);
@@ -75,12 +84,12 @@ export const CRYSTALLOGRAPHY_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.crystallog
 export const DAQ_WASM_URL = wasmDataUrl(MOLSTUDIO_ENGINES.daq);
 
 /** Worker factories backed by embedded classic-worker blob URLs. */
-export const makeSurfaceWorker = workerFactory(MOLSTUDIO_ENGINES.surface.workerSource);
-export const makeMetricsWorker = workerFactory(MOLSTUDIO_ENGINES.metrics.workerSource);
-export const makeTrajectoryWorker = workerFactory(MOLSTUDIO_ENGINES.trajectory.workerSource);
-export const makeFlashVesperWorker = workerFactory(MOLSTUDIO_ENGINES.flashvesper.workerSource);
-export const makeCrystallographyWorker = workerFactory(MOLSTUDIO_ENGINES.crystallography.workerSource);
-export const makeDaqCpuWorker = workerFactory(MOLSTUDIO_ENGINES.daq.workerSource);
+export const makeSurfaceWorker = workerFactory(MOLSTUDIO_ENGINES.surface.workerSource, "surface");
+export const makeMetricsWorker = workerFactory(MOLSTUDIO_ENGINES.metrics.workerSource, "metrics");
+export const makeTrajectoryWorker = workerFactory(MOLSTUDIO_ENGINES.trajectory.workerSource, "trajectory");
+export const makeFlashVesperWorker = workerFactory(MOLSTUDIO_ENGINES.flashvesper.workerSource, "flashvesper");
+export const makeCrystallographyWorker = workerFactory(MOLSTUDIO_ENGINES.crystallography.workerSource, "crystallography");
+export const makeDaqCpuWorker = workerFactory(MOLSTUDIO_ENGINES.daq.workerSource, "daq");
 
 /**
  * FlashVESPER's CPU fallback runs on a *separate* pool of workers whose script
@@ -95,7 +104,7 @@ export function makeFlashVesperCpuWorker(): Worker {
       "dsh-bioviewer: the synced flashvesper assets have no CPU-pool worker; rerun `bun run sync:molstudio-assets`",
     );
   }
-  cpuWorkerFactory ??= workerFactory(FLASHVESPER_CPU_WORKER_SOURCE);
+  cpuWorkerFactory ??= workerFactory(FLASHVESPER_CPU_WORKER_SOURCE, "flashvesper-cpu");
   return cpuWorkerFactory();
 }
 
@@ -125,6 +134,9 @@ export const FLASHVESPER_BACKEND: ComputeBackend = {
  * and `preferMainThread` stays unset so the worker tier is tried first.
  */
 export const STUDIO_OPTIONS: MolStudioOptions = {
+  // 0.8's scene kernel replaced the old MolStudio controller: without it the
+  // first frame fails on the packaged `import.meta.url` wasm path.
+  wasm: SCENE_WASM_URL,
   surfaceEngine: {
     wasmUrl: SURFACE_WASM_URL,
     makeWorker: makeSurfaceWorker,
